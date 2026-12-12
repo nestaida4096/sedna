@@ -354,6 +354,35 @@ public abstract class R5CPUBase implements R5CPU {
         return false;
     }
 
+    /**
+     * Whether the current architectural state can be represented by the native physical-RAM
+     * execution engine. M-mode with MPRV clear uses physical addresses for fetch and data access;
+     * S/U mode is deliberately left to the interpreter until native Sv39 translation exists.
+     */
+    protected final boolean isNativePhysicalExecutionAllowed() {
+        return xlen == R5.XLEN_64
+                && priv == R5.PRIVILEGE_M
+                && (mstatus & R5.STATUS_MPRV_MASK) == 0;
+    }
+
+    /** Copies the integer register file into a caller-owned native execution state. */
+    protected final void copyIntegerRegistersTo(final long[] destination) {
+        if (destination == null || destination.length < x.length) {
+            throw new IllegalArgumentException("Destination must contain 32 integer registers.");
+        }
+        System.arraycopy(x, 0, destination, 0, x.length);
+        destination[0] = 0;
+    }
+
+    /** Copies a native integer register file back into the architectural state. */
+    protected final void copyIntegerRegistersFrom(final long[] source) {
+        if (source == null || source.length < x.length) {
+            throw new IllegalArgumentException("Source must contain 32 integer registers.");
+        }
+        System.arraycopy(source, 0, x, 0, x.length);
+        x[0] = 0;
+    }
+
     public void step(int cycles) {
         final int paidDebt = Math.min(cycles, cycleDebt);
         cycles -= paidDebt;
