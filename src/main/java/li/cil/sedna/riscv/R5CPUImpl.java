@@ -17,8 +17,8 @@ import li.cil.sedna.utils.BitUtils;
 
 import javax.annotation.Nullable;
 
-final class R5CPUImpl extends R5CPUBase {
-    R5CPUImpl(final MemoryMap physicalMemory, @Nullable final RealTimeCounter rtc) {
+public class R5CPUImpl extends R5CPUBase {
+    public R5CPUImpl(final MemoryMap physicalMemory, @Nullable final RealTimeCounter rtc) {
         super(physicalMemory, rtc);
     }
 
