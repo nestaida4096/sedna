@@ -6,7 +6,7 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 public final class R5CPUExecutionHookTests {
-    private static final class HookCpu extends R5CPUImpl {
+    private static final class HookCpu extends R5CPUWithNativeExecution {
         private boolean invoked;
 
         private HookCpu() {
