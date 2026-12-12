@@ -365,6 +365,11 @@ public abstract class R5CPUBase implements R5CPU {
                 && (mstatus & R5.STATUS_MPRV_MASK) == 0;
     }
 
+    /** Native execution bypasses Sedna's breakpoint checks, so it must yield while any are set. */
+    protected final boolean hasNativeExecutionBreakpoints() {
+        return !debugInterface.breakpoints.isEmpty();
+    }
+
     /** Copies the integer register file into a caller-owned native execution state. */
     protected final void copyIntegerRegistersTo(final long[] destination) {
         if (destination == null || destination.length < x.length) {
