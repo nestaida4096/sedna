@@ -344,6 +344,16 @@ public abstract class R5CPUBase implements R5CPU {
         return (int) mip.get();
     }
 
+    /**
+     * Gives specialized CPU implementations an instruction-boundary hook for executing
+     * a batch in an alternate engine. Return true only if execution made progress and
+     * updated the architectural PC, cycle counter and retired-instruction counter.
+     * Returning false leaves the current instruction for the standard Java interpreter.
+     */
+    protected boolean tryStepNative() {
+        return false;
+    }
+
     public void step(int cycles) {
         final int paidDebt = Math.min(cycles, cycleDebt);
         cycles -= paidDebt;
@@ -362,7 +372,9 @@ public abstract class R5CPUBase implements R5CPU {
                 raiseInterrupt(pending);
             }
 
-            interpret(false, false);
+            if (!tryStepNative()) {
+                interpret(false, false);
+            }
         }
 
         if (waitingForInterrupt && mcycle < cycleLimit) {
