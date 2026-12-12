@@ -63,8 +63,27 @@ public final class R5Board implements Board {
     private boolean isRestarting;
 
     public R5Board() {
+        this(R5CPU::create);
+    }
+
+    /**
+     * Creates a board using the supplied CPU implementation.
+     *
+     * <p>The factory receives the board's live memory map before any guest memory or
+     * user devices are added. The CPU is registered with the board scheduler and wired
+     * to the CLINT and PLIC exactly like the default Sedna CPU.</p>
+     */
+    public R5Board(final R5CPUFactory cpuFactory) {
+        if (cpuFactory == null) {
+            throw new NullPointerException("cpuFactory");
+        }
+
         memoryMap = new SimpleMemoryMap();
-        rtc = cpu = R5CPU.create(memoryMap);
+        cpu = cpuFactory.create(memoryMap);
+        if (cpu == null) {
+            throw new IllegalArgumentException("CPU factory returned null");
+        }
+        rtc = cpu;
 
         flash = new FlashMemoryDevice(FLASH_SIZE);
         clint = new R5CoreLocalInterrupter(rtc);
