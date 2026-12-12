@@ -38,9 +38,9 @@ public final class R5CPUImplGenerator {
         src.blank();
         src.line("import javax.annotation.Nullable;");
         src.blank();
-        src.line("final class R5CPUImpl extends R5CPUBase {");
+        src.line("public class R5CPUImpl extends R5CPUBase {");
         src.push();
-        src.line("R5CPUImpl(final MemoryMap physicalMemory, @Nullable final RealTimeCounter rtc) {");
+        src.line("public R5CPUImpl(final MemoryMap physicalMemory, @Nullable final RealTimeCounter rtc) {");
         src.indent(() -> src.line("super(physicalMemory, rtc);"));
         src.line("}");
 
