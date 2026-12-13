@@ -3693,7 +3693,9 @@ public abstract class R5CPUBase implements R5CPU {
 
         @Override
         public void step() {
-            interpret(true, true);
+            synchronized (R5CPUBase.this) {
+                interpret(true, true);
+            }
         }
 
         @Override
