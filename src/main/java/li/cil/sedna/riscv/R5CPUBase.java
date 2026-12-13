@@ -379,7 +379,7 @@ public abstract class R5CPUBase implements R5CPU {
      * Writes memory through the debugger interface. Specialized execution engines may
      * serialize this operation with guest execution and invalidate translations after it.
      */
-    protected int storeDebugMemory(final long address, final byte[] data) throws MemoryAccessException {
+    protected synchronized int storeDebugMemory(final long address, final byte[] data) throws MemoryAccessException {
         PageAccess entry = getPageDebugChecked(address, MemoryAccessType.STORE);
         int i = 0;
         while (true) {
