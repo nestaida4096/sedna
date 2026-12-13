@@ -28,6 +28,11 @@ public interface R5CPU extends Steppable, Resettable, RealTimeCounter, Interrupt
 
     void invalidateCaches();
 
+    /**
+     * Invalidates any outstanding LR/SC reservation after an external write to shared memory.
+     */
+    void invalidateReservation();
+
     void setFrequency(int value);
 
     CPUDebugInterface getDebugInterface();
