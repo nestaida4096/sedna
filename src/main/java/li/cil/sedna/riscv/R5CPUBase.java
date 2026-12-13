@@ -370,6 +370,28 @@ public abstract class R5CPUBase implements R5CPU {
         return !debugInterface.breakpoints.isEmpty();
     }
 
+    /**
+     * Writes memory through the debugger interface. Specialized execution engines may
+     * serialize this operation with guest execution and invalidate translations after it.
+     */
+    protected int storeDebugMemory(final long address, final byte[] data) throws MemoryAccessException {
+        PageAccess entry = getPageDebugChecked(address, MemoryAccessType.STORE);
+        int i = 0;
+        while (true) {
+            try {
+                entry.device().store((int) (address + i + entry.toOffset()), data[i], 0);
+            } catch (final MemoryAccessException e) {
+                return i;
+            }
+            i++;
+            if (i == data.length) break;
+            if (((address + i) & R5.PAGE_ADDRESS_MASK) == 0) {
+                entry = getPageDebugChecked(address + i, MemoryAccessType.STORE);
+            }
+        }
+        return i;
+    }
+
     /** Copies the integer register file into a caller-owned native execution state. */
     protected final void copyIntegerRegistersTo(final long[] destination) {
         if (destination == null || destination.length < x.length) {
@@ -3685,21 +3707,7 @@ public abstract class R5CPUBase implements R5CPU {
 
         @Override
         public int storeDebug(final long address, final byte[] data) throws MemoryAccessException {
-            PageAccess entry = getPageDebugChecked(address, MemoryAccessType.STORE);
-            int i = 0;
-            while (true) {
-                try {
-                    entry.device().store((int) (address + i + entry.toOffset()), data[i], 0);
-                } catch (final MemoryAccessException e) {
-                    return i;
-                }
-                i++;
-                if (i == data.length) break;
-                if (((address + i) & R5.PAGE_ADDRESS_MASK) == 0) {
-                    entry = getPageDebugChecked(address + i, MemoryAccessType.STORE);
-                }
-            }
-            return i;
+            return R5CPUBase.this.storeDebugMemory(address, data);
         }
 
         @Override
