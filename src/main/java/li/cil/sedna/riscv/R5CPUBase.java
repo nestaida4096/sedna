@@ -384,21 +384,26 @@ public abstract class R5CPUBase implements R5CPU {
      * serialize this operation with guest execution and invalidate translations after it.
      */
     protected synchronized int storeDebugMemory(final long address, final byte[] data) throws MemoryAccessException {
-        PageAccess entry = getPageDebugChecked(address, MemoryAccessType.STORE);
-        int i = 0;
-        while (true) {
-            try {
-                entry.device().store((int) (address + i + entry.toOffset()), data[i], 0);
-            } catch (final MemoryAccessException e) {
-                return i;
+        try {
+            PageAccess entry = getPageDebugChecked(address, MemoryAccessType.STORE);
+            int i = 0;
+            while (true) {
+                try {
+                    entry.device().store((int) (address + i + entry.toOffset()), data[i], 0);
+                } catch (final MemoryAccessException e) {
+                    return i;
+                }
+                i++;
+                if (i == data.length) break;
+                if (((address + i) & R5.PAGE_ADDRESS_MASK) == 0) {
+                    entry = getPageDebugChecked(address + i, MemoryAccessType.STORE);
+                }
             }
-            i++;
-            if (i == data.length) break;
-            if (((address + i) & R5.PAGE_ADDRESS_MASK) == 0) {
-                entry = getPageDebugChecked(address + i, MemoryAccessType.STORE);
-            }
+            return i;
+        } finally {
+            invalidateCaches();
+            invalidateReservation();
         }
-        return i;
     }
 
     /** Copies the integer register file into a caller-owned native execution state. */
