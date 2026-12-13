@@ -302,6 +302,11 @@ public abstract class R5CPUBase implements R5CPU {
     }
 
     @Override
+    public synchronized void invalidateReservation() {
+        reservation_set = -1L;
+    }
+
+    @Override
     public long getTime() {
         return mcycle;
     }
@@ -410,7 +415,7 @@ public abstract class R5CPUBase implements R5CPU {
         x[0] = 0;
     }
 
-    public void step(int cycles) {
+    public synchronized void step(int cycles) {
         final int paidDebt = Math.min(cycles, cycleDebt);
         cycles -= paidDebt;
         cycleDebt -= paidDebt;
