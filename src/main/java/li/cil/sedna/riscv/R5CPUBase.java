@@ -359,6 +359,10 @@ public abstract class R5CPUBase implements R5CPU {
         return false;
     }
 
+    /** Called after an interpreter-side store so alternate engines can invalidate shared state. */
+    protected void onInterpreterMemoryWrite() {
+    }
+
     /**
      * Whether the current architectural state can be represented by the native physical-RAM
      * execution engine. M-mode with MPRV clear uses physical addresses for fetch and data access;
@@ -1341,6 +1345,7 @@ public abstract class R5CPUBase implements R5CPU {
         } else {
             storeSlow(address, value, sizeLog2);
         }
+        onInterpreterMemoryWrite();
     }
 
     private int fetchPageSlow(final long address) throws R5MemoryAccessException {
@@ -1627,10 +1632,12 @@ public abstract class R5CPUBase implements R5CPU {
                 } else {
                     UNSAFE.putLong(host, value);
                 }
+                onInterpreterMemoryWrite();
                 return true;
             }
             try {
                 range.device.store((int) (pteAddress - range.start), value, pteSizeLog2);
+                onInterpreterMemoryWrite();
                 return true;
             } catch (final MemoryAccessException e) {
                 return false;
@@ -1638,6 +1645,7 @@ public abstract class R5CPUBase implements R5CPU {
         }
         try {
             physicalMemory.store(pteAddress, value, pteSizeLog2);
+            onInterpreterMemoryWrite();
             return true;
         } catch (final MemoryAccessException e) {
             return false;
