@@ -407,6 +407,12 @@ public abstract class R5CPUBase implements R5CPU {
             }
 
             if (!tryStepNative()) {
+                // An interrupt may have arrived while the native engine was running and
+                // requested an immediate stop. Re-enter arbitration before interpreting so
+                // the instruction at the interrupted PC is not executed first.
+                if ((mip.get() & mie) != 0) {
+                    continue;
+                }
                 interpret(false, false);
             }
         }
