@@ -385,7 +385,7 @@ public abstract class R5CPUBase implements R5CPU {
      */
     protected synchronized int storeDebugMemory(final long address, final byte[] data) throws MemoryAccessException {
         try {
-            PageAccess entry = getPageDebugChecked(address, MemoryAccessType.STORE);
+            PageAccess entry = debugInterface.getPageDebugChecked(address, MemoryAccessType.STORE);
             int i = 0;
             while (true) {
                 try {
@@ -396,7 +396,7 @@ public abstract class R5CPUBase implements R5CPU {
                 i++;
                 if (i == data.length) break;
                 if (((address + i) & R5.PAGE_ADDRESS_MASK) == 0) {
-                    entry = getPageDebugChecked(address + i, MemoryAccessType.STORE);
+                    entry = debugInterface.getPageDebugChecked(address + i, MemoryAccessType.STORE);
                 }
             }
             return i;
