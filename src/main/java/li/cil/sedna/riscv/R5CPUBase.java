@@ -246,8 +246,10 @@ public abstract class R5CPUBase implements R5CPU {
     }
 
     @Override
-    public void reset(final boolean hard, final long pc) {
+    public synchronized void reset(final boolean hard, final long pc) {
         this.pc = pc;
+        cycleDebt = 0;
+        cycleLimit = 0;
         waitingForInterrupt = false;
 
         // Volume 2, 3.3 Reset
