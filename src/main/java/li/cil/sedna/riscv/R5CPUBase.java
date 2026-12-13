@@ -408,9 +408,10 @@ public abstract class R5CPUBase implements R5CPU {
 
             if (!tryStepNative()) {
                 // An interrupt may have arrived while the native engine was running and
-                // requested an immediate stop. Re-enter arbitration before interpreting so
-                // the instruction at the interrupted PC is not executed first.
-                if ((mip.get() & mie) != 0) {
+                // requested an immediate stop. Re-arbitrate before interpreting so the
+                // instruction at the interrupted PC is not executed first.
+                final long pendingAfterNative = mip.get() & mie;
+                if (pendingAfterNative != 0 && raiseInterrupt(pendingAfterNative)) {
                     continue;
                 }
                 interpret(false, false);
@@ -1168,7 +1169,7 @@ public abstract class R5CPUBase implements R5CPU {
         raiseException(cause, 0);
     }
 
-    private void raiseInterrupt(final long pending) {
+    private boolean raiseInterrupt(final long pending) {
         final boolean mieEnabled = (mstatus & R5.STATUS_MIE_MASK) != 0;
         final boolean sieEnabled = (mstatus & R5.STATUS_SIE_MASK) != 0;
 
@@ -1206,6 +1207,7 @@ public abstract class R5CPUBase implements R5CPU {
                 raiseException(R5.UTIP_SHIFT | R5.interrupt(xlen));
             }
         }
+        return interrupts != 0;
     }
 
     // ------------------------------------------------------------- //
