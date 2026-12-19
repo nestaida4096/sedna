@@ -28,6 +28,7 @@ public final class R5CPUExecutionHookTests {
     private static final int RAM_SIZE = 64 * 1024;
 
     private static final class StoreHookCpu extends R5CPUWithNativeExecution {
+        private long firstPhysicalAddress = Long.MIN_VALUE;
         private long lastPhysicalAddress = Long.MIN_VALUE;
         private int lastSize = -1;
         private int writes;
@@ -43,6 +44,7 @@ public final class R5CPUExecutionHookTests {
 
         @Override
         protected void onInterpreterMemoryWrite(final long physicalAddress, final int size) {
+            if (writes == 0) firstPhysicalAddress = physicalAddress;
             lastPhysicalAddress = physicalAddress;
             lastSize = size;
             writes++;
@@ -65,6 +67,7 @@ public final class R5CPUExecutionHookTests {
         cpu.reset(true, RAM_START);
         cpu.setXLEN(R5.XLEN_64);
         memoryMap.store(RAM_START, R5Assembler.sd(1, 2, 0), li.cil.sedna.api.Sizes.SIZE_32_LOG2);
+        memoryMap.store(RAM_START + 4, R5Assembler.sd(1, 2, 8), li.cil.sedna.api.Sizes.SIZE_32_LOG2);
 
         final long[] registers = cpu.getDebugInterface().getGeneralRegisters();
         final long expectedValue = 0x123456789ABCDEFL;
@@ -72,13 +75,16 @@ public final class R5CPUExecutionHookTests {
         registers[1] = expectedValue;
         registers[2] = expectedAddress;
 
-        cpu.step(1);
+        cpu.step(2);
 
-        assertEquals(1, cpu.writes, "one successful store must emit one write notification");
-        assertEquals(expectedAddress, cpu.lastPhysicalAddress,
-                "the notification must use the guest-physical address");
+        assertEquals(2, cpu.writes, "each successful store must emit one write notification");
+        assertEquals(expectedAddress, cpu.firstPhysicalAddress,
+                "the first TLB-miss notification must use the guest-physical address");
+        assertEquals(expectedAddress + 8, cpu.lastPhysicalAddress,
+                "the cached direct/device TLB notification must retain the guest-physical delta");
         assertEquals(Long.BYTES, cpu.lastSize, "the notification must report bytes, not sizeLog2");
         assertEquals(expectedValue, memoryMap.load(expectedAddress, li.cil.sedna.api.Sizes.SIZE_64_LOG2));
+        assertEquals(expectedValue, memoryMap.load(expectedAddress + 8, li.cil.sedna.api.Sizes.SIZE_64_LOG2));
         }
     }
 
@@ -117,6 +123,8 @@ public final class R5CPUExecutionHookTests {
                     li.cil.sedna.api.Sizes.SIZE_32_LOG2);
             memoryMap.store(codePhysical, R5Assembler.sd(1, 2, 0),
                     li.cil.sedna.api.Sizes.SIZE_32_LOG2);
+            memoryMap.store(codePhysical + 4, R5Assembler.sd(1, 2, 8),
+                    li.cil.sedna.api.Sizes.SIZE_32_LOG2);
 
             final long expectedValue = 0x1020304050607080L;
             final long[] registers = cpu.getDebugInterface().getGeneralRegisters();
@@ -127,14 +135,18 @@ public final class R5CPUExecutionHookTests {
             registers[5] = (long) R5.PRIVILEGE_S << R5.STATUS_MPP_SHIFT;
 
             cpu.step(4);
-            cpu.step(1);
+            cpu.step(2);
 
-            assertEquals(1, cpu.writes);
-            assertEquals(dataPhysical, cpu.lastPhysicalAddress,
-                    "SV39 STORE notification must report translated physical address");
+            assertEquals(2, cpu.writes);
+            assertEquals(dataPhysical, cpu.firstPhysicalAddress,
+                    "SV39 TLB-miss STORE notification must report translated physical address");
+            assertEquals(dataPhysical + 8, cpu.lastPhysicalAddress,
+                    "SV39 TLB-hit STORE notification must retain translated physical address");
             assertEquals(Long.BYTES, cpu.lastSize);
             assertEquals(expectedValue,
                     memoryMap.load(dataPhysical, li.cil.sedna.api.Sizes.SIZE_64_LOG2));
+            assertEquals(expectedValue,
+                    memoryMap.load(dataPhysical + 8, li.cil.sedna.api.Sizes.SIZE_64_LOG2));
         }
     }
 
