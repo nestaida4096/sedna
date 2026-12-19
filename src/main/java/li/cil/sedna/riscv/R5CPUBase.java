@@ -1655,12 +1655,12 @@ public abstract class R5CPUBase implements R5CPU {
                 } else {
                     UNSAFE.putLong(host, value);
                 }
-                onInterpreterMemoryWrite();
+                onInterpreterMemoryWrite(pteAddress, 1 << pteSizeLog2);
                 return true;
             }
             try {
                 range.device.store((int) (pteAddress - range.start), value, pteSizeLog2);
-                onInterpreterMemoryWrite();
+                onInterpreterMemoryWrite(pteAddress, 1 << pteSizeLog2);
                 return true;
             } catch (final MemoryAccessException e) {
                 return false;
@@ -1668,7 +1668,7 @@ public abstract class R5CPUBase implements R5CPU {
         }
         try {
             physicalMemory.store(pteAddress, value, pteSizeLog2);
-            onInterpreterMemoryWrite();
+            onInterpreterMemoryWrite(pteAddress, 1 << pteSizeLog2);
             return true;
         } catch (final MemoryAccessException e) {
             return false;
