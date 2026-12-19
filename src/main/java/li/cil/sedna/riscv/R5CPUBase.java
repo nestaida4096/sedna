@@ -159,6 +159,7 @@ public abstract class R5CPUBase implements R5CPU {
     private final transient long[] storeTLBToOffset = new long[TLB_SIZE];
     private final transient MemoryMappedDevice[] storeTLBDevice = new MemoryMappedDevice[TLB_SIZE];
     private final transient long[] storeTLBHostDelta = new long[TLB_SIZE];
+    private final transient long[] storeTLBPhysicalDelta = new long[TLB_SIZE];
 
     // Separate look-aside buffers for memory mapped devices, which the TLBs above deliberately
     // exclude: those cache whole pages, and devices are packed with only 8-byte alignment, so a
@@ -363,6 +364,15 @@ public abstract class R5CPUBase implements R5CPU {
 
     /** Called after an interpreter-side store so alternate engines can invalidate shared state. */
     protected void onInterpreterMemoryWrite() {
+    }
+
+    /**
+     * Called after a successful interpreter-side store with its guest-physical byte range.
+     * {@link Long#MIN_VALUE} denotes an MMIO store without a guest-RAM code range. The default
+     * delegates to the legacy hook so existing subclasses remain source-compatible.
+     */
+    protected void onInterpreterMemoryWrite(final long physicalAddress, final int size) {
+        onInterpreterMemoryWrite();
     }
 
     /**
@@ -1335,6 +1345,7 @@ public abstract class R5CPUBase implements R5CPU {
         final int index = tlbIndex(address);
         final long expected = (address & ~R5.PAGE_ADDRESS_MASK) | dataTLBTag;
         final long hash = storeTLBHash[index];
+        final long physicalAddress;
         if (hash == (expected | TLB_DIRECT)) {
             final long host = address + storeTLBHostDelta[index];
             switch (sizeLog2) {
@@ -1343,16 +1354,18 @@ public abstract class R5CPUBase implements R5CPU {
                 case Sizes.SIZE_32_LOG2 -> UNSAFE.putInt(host, (int) value);
                 default -> UNSAFE.putLong(host, value);
             }
+            physicalAddress = address + storeTLBPhysicalDelta[index];
         } else if (hash == expected) {
             try {
                 storeTLBDevice[index].store((int) (address + storeTLBToOffset[index]), value, sizeLog2);
+                physicalAddress = address + storeTLBPhysicalDelta[index];
             } catch (final MemoryAccessException e) {
                 throw new R5MemoryAccessException(address, R5.EXCEPTION_FAULT_STORE);
             }
         } else {
-            storeSlow(address, value, sizeLog2);
+            physicalAddress = storeSlow(address, value, sizeLog2);
         }
-        onInterpreterMemoryWrite();
+        onInterpreterMemoryWrite(physicalAddress, size / 8);
     }
 
     private int fetchPageSlow(final long address) throws R5MemoryAccessException {
@@ -1361,7 +1374,7 @@ public abstract class R5CPUBase implements R5CPU {
         if (range == null || !range.device.supportsFetch()) {
             throw new R5MemoryAccessException(address, R5.EXCEPTION_FAULT_FETCH);
         }
-        final int index = installTLB(fetchTLBHash, fetchTLBToOffset, fetchTLBDevice, fetchTLBHostDelta, address, fetchTLBTag, physicalAddress, range);
+        final int index = installTLB(fetchTLBHash, fetchTLBToOffset, fetchTLBDevice, fetchTLBHostDelta, null, address, fetchTLBTag, physicalAddress, range);
         if (debugInterface.breakpoints.isEmpty()) {
             fetchTLBBreakpoints[index] = null;
         } else {
@@ -1395,7 +1408,7 @@ public abstract class R5CPUBase implements R5CPU {
 
         try {
             if (range.device.supportsFetch()) {
-                installTLB(loadTLBHash, loadTLBToOffset, loadTLBDevice, loadTLBHostDelta, address, dataTLBTag, physicalAddress, range);
+                installTLB(loadTLBHash, loadTLBToOffset, loadTLBDevice, loadTLBHostDelta, null, address, dataTLBTag, physicalAddress, range);
                 return range.device.load((int) (physicalAddress - range.start), sizeLog2);
             } else {
                 updateMMIOTLB(mmioEntry, address, dataTLBTag, physicalAddress, range);
@@ -1406,12 +1419,12 @@ public abstract class R5CPUBase implements R5CPU {
         }
     }
 
-    private void storeSlow(final long address, final long value, final int sizeLog2) throws R5MemoryAccessException {
+    private long storeSlow(final long address, final long value, final int sizeLog2) throws R5MemoryAccessException {
         final MMIOTLBEntry mmioEntry = mmioStoreTLB[mmioIndex(address)];
         if (mmioEntry.matches(address, dataTLBTag, sizeLog2)) {
             try {
                 mmioEntry.device.store((int) (address + mmioEntry.toOffset), value, sizeLog2);
-                return;
+                return Long.MIN_VALUE;
             } catch (final MemoryAccessException e) {
                 throw new R5MemoryAccessException(address, R5.EXCEPTION_FAULT_STORE);
             }
@@ -1425,13 +1438,16 @@ public abstract class R5CPUBase implements R5CPU {
 
         try {
             if (range.device.supportsFetch()) {
-                installTLB(storeTLBHash, storeTLBToOffset, storeTLBDevice, storeTLBHostDelta, address, dataTLBTag, physicalAddress, range);
+                installTLB(storeTLBHash, storeTLBToOffset, storeTLBDevice, storeTLBHostDelta,
+                        storeTLBPhysicalDelta, address, dataTLBTag, physicalAddress, range);
                 final int offset = (int) (physicalAddress - range.start);
                 range.device.store(offset, value, sizeLog2);
                 physicalMemory.setDirty(range, offset);
+                return physicalAddress;
             } else {
                 updateMMIOTLB(mmioEntry, address, dataTLBTag, physicalAddress, range);
                 range.device.store((int) (physicalAddress - range.start), value, sizeLog2);
+                return Long.MIN_VALUE;
             }
         } catch (final MemoryAccessException e) {
             throw new R5MemoryAccessException(address, R5.EXCEPTION_FAULT_STORE);
@@ -1666,8 +1682,11 @@ public abstract class R5CPUBase implements R5CPU {
         return (int) ((address >>> R5.PAGE_ADDRESS_SHIFT) & (TLB_SIZE - 1));
     }
 
-    private static int installTLB(final long[] hashes, final long[] toOffsets, final MemoryMappedDevice[] devices, final long[] hostDeltas,
-                                  final long address, final long tag, final long physicalAddress, final MappedMemoryRange range) {
+    private static int installTLB(final long[] hashes, final long[] toOffsets,
+                                  final MemoryMappedDevice[] devices, final long[] hostDeltas,
+                                  @Nullable final long[] physicalDeltas,
+                                  final long address, final long tag, final long physicalAddress,
+                                  final MappedMemoryRange range) {
         final int index = tlbIndex(address);
         final long toOffset = physicalAddress - address - range.start;
         long hash = (address & ~R5.PAGE_ADDRESS_MASK) | tag;
@@ -1687,6 +1706,9 @@ public abstract class R5CPUBase implements R5CPU {
         toOffsets[index] = toOffset;
         devices[index] = range.device;
         hostDeltas[index] = hostDelta;
+        if (physicalDeltas != null) {
+            physicalDeltas[index] = physicalAddress - address;
+        }
         return index;
     }
 
