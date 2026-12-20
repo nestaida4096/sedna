@@ -54,6 +54,7 @@ public final class R5Board implements Board {
     @Serialized
     private final List<R5CPU> additionalCpus = new ArrayList<>();
     private transient volatile List<R5CPU> cpuView;
+    private transient int nextHartRemainder;
     @Serialized
     private final R5CoreLocalInterrupter clint;
     @Serialized
@@ -349,8 +350,13 @@ public final class R5Board implements Board {
             final List<R5CPU> harts = getCpus();
             final int cyclesPerHart = totalCycles / harts.size();
             final int remainder = totalCycles % harts.size();
-            for (int hartId = 0; hartId < harts.size(); hartId++) {
-                harts.get(hartId).step(cyclesPerHart + (hartId < remainder ? 1 : 0));
+            final int firstHart = Math.floorMod(nextHartRemainder, harts.size());
+            for (int index = 0; index < harts.size(); index++) {
+                final int hartId = (firstHart + index) % harts.size();
+                harts.get(hartId).step(cyclesPerHart + (index < remainder ? 1 : 0));
+            }
+            if (remainder > 0) {
+                nextHartRemainder = (firstHart + remainder) % harts.size();
             }
 
             final int peripheralCycles = cyclesPerHart + (remainder > 0 ? 1 : 0);
