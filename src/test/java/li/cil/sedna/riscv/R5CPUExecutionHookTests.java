@@ -51,6 +51,51 @@ public final class R5CPUExecutionHookTests {
         }
     }
 
+    private static final class SingleStepFallbackCpu extends R5CPUWithNativeExecution {
+        private int nativeCalls;
+
+        private SingleStepFallbackCpu(final li.cil.sedna.api.memory.MemoryMap memoryMap) {
+            super(memoryMap, null);
+        }
+
+        @Override
+        protected boolean tryStepNative() {
+            nativeCalls++;
+            if (nativeCalls == 1) return false;
+            pc += 4;
+            mcycle++;
+            minstret++;
+            return true;
+        }
+
+        @Override
+        protected boolean shouldInterpretSingleStepAfterNativeFallback() {
+            return true;
+        }
+    }
+
+    @Test
+    public void nativeFallbackInterpretsOneInstructionThenRetriesAlternateEngine() throws Exception {
+        try (li.cil.sedna.api.device.PhysicalMemory ram =
+                     li.cil.sedna.device.memory.Memory.create(RAM_SIZE)) {
+            final li.cil.sedna.memory.SimpleMemoryMap memoryMap = new li.cil.sedna.memory.SimpleMemoryMap();
+            memoryMap.addDevice(RAM_START, ram);
+            memoryMap.store(RAM_START, 0x00108093L, li.cil.sedna.api.Sizes.SIZE_32_LOG2); // addi x1,x1,1
+            memoryMap.store(RAM_START + 4, 0x0000006fL, li.cil.sedna.api.Sizes.SIZE_32_LOG2); // jal x0,0
+            final SingleStepFallbackCpu cpu = new SingleStepFallbackCpu(memoryMap);
+            cpu.reset(true, RAM_START);
+            cpu.setXLEN(R5.XLEN_64);
+
+            cpu.step(2);
+
+            assertEquals(2, cpu.nativeCalls,
+                    "the alternate engine must be retried immediately after one interpreted boundary instruction");
+            assertEquals(1L, cpu.getDebugInterface().getGeneralRegisters()[1]);
+            assertEquals(RAM_START + 8, cpu.getDebugInterface().getProgramCounter());
+            assertEquals(2L, cpu.getInstructionsRetired());
+        }
+    }
+
     @Test
     public void interpreterStoreReportsPhysicalRangeForDirectAndHeapBackedRam() throws Exception {
         assertStoreRange(li.cil.sedna.device.memory.Memory.create(RAM_SIZE));
