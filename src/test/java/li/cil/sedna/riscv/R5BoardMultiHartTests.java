@@ -40,7 +40,7 @@ public final class R5BoardMultiHartTests {
     @Test
     public void routesPlicMachineInterruptToOnlyEnabledHartContext() throws Exception {
         final R5Board board = new R5Board(R5CPU::create, 2);
-        final MappedMemoryRange range = board.getMemoryMap().getMemoryRange(PLIC_BASE).orElseThrow();
+        final MappedMemoryRange range = board.getMemoryMap().getMemoryRange(PLIC_BASE);
         final R5PlatformLevelInterruptController plic =
                 (R5PlatformLevelInterruptController) range.device;
 
@@ -58,7 +58,7 @@ public final class R5BoardMultiHartTests {
     @Test
     public void routesClintSoftwareInterruptToSelectedHart() throws Exception {
         final R5Board board = new R5Board(R5CPU::create, 2);
-        final MappedMemoryRange range = board.getMemoryMap().getMemoryRange(0x02000000L).orElseThrow();
+        final MappedMemoryRange range = board.getMemoryMap().getMemoryRange(0x02000000L);
         final li.cil.sedna.riscv.device.R5CoreLocalInterrupter clint =
                 (li.cil.sedna.riscv.device.R5CoreLocalInterrupter) range.device;
 
@@ -133,7 +133,7 @@ public final class R5BoardMultiHartTests {
         final R5Board board = new R5Board(R5CPU::create, 2);
         final R5PlatformLevelInterruptController plic =
                 (R5PlatformLevelInterruptController) board.getMemoryMap()
-                        .getMemoryRange(PLIC_BASE).orElseThrow().device;
+                        .getMemoryRange(PLIC_BASE).device;
 
         plic.store(0x000004, 3, Sizes.SIZE_32_LOG2);
         plic.store(0x002000 + 3 * 0x80, 1 << 1, Sizes.SIZE_32_LOG2); // Hart 1 supervisor enable.
@@ -153,7 +153,7 @@ public final class R5BoardMultiHartTests {
         final R5Board board = new R5Board(R5CPU::create, 2);
         final li.cil.sedna.riscv.device.R5CoreLocalInterrupter clint =
                 (li.cil.sedna.riscv.device.R5CoreLocalInterrupter) board.getMemoryMap()
-                        .getMemoryRange(0x02000000L).orElseThrow().device;
+                        .getMemoryRange(0x02000000L).device;
 
         clint.store(0x4008, 0, Sizes.SIZE_64_LOG2); // mtimecmp for hart 1.
         clint.step(1); // Equal mtime/mtimecmp is due.
