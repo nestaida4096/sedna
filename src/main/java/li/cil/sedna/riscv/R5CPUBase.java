@@ -136,6 +136,9 @@ public abstract class R5CPUBase implements R5CPU {
     // Misc. state
     private int priv; // Current privilege level.
     private boolean waitingForInterrupt;
+    @Serialized
+    private int hartId;
+    private transient Runnable sharedStoreObserver;
 
     // ------------------------------------------------------------- //
     // Memory access
@@ -218,6 +221,19 @@ public abstract class R5CPUBase implements R5CPU {
         }
 
         reset();
+    }
+
+    /** Sets the architectural hart ID before this CPU is attached to a board. */
+    public final void setHartId(final int value) {
+        if (value < 0) {
+            throw new IllegalArgumentException("Hart ID must not be negative.");
+        }
+        hartId = value;
+    }
+
+    /** Installs the board callback used to invalidate other harts' LR/SC reservations. */
+    final void setSharedStoreObserver(final Runnable observer) {
+        sharedStoreObserver = observer;
     }
 
     @Override
@@ -383,6 +399,13 @@ public abstract class R5CPUBase implements R5CPU {
      */
     protected void onInterpreterMemoryWrite(final long physicalAddress, final int size) {
         onInterpreterMemoryWrite();
+        final Runnable observer = sharedStoreObserver;
+        if (observer != null) {
+            // Board harts are currently stepped serially. Invalidating every other
+            // reservation is conservative and prevents SC from succeeding after a
+            // conflicting store by a different hart.
+            observer.run();
+        }
     }
 
     /**
@@ -856,7 +879,7 @@ public abstract class R5CPUBase implements R5CPU {
                 return 0; // Not implemented.
             }
             case R5CSR.MHARTID -> {
-                return 0; // Single, primary hart.
+                return hartId;
             }
             default -> throw new R5IllegalInstructionException();
         }
