@@ -404,30 +404,39 @@ public final class R5Board implements Board {
                 .addProp(DevicePropertyNames.COMPATIBLE, "riscv-sedna", "riscv-virtio")
                 .addProp(DevicePropertyNames.MODEL, "riscv-virtio,sedna");
 
-        root.putChild(DeviceNames.CPUS, cpus -> cpus
-                .addProp(DevicePropertyNames.NUM_ADDRESS_CELLS, 1)
-                .addProp(DevicePropertyNames.NUM_SIZE_CELLS, 0)
-                .addProp(DevicePropertyNames.TIMEBASE_FREQUENCY, rtc.getFrequency())
+        final List<R5CPU> guestCpus = getCpus();
+        root.putChild(DeviceNames.CPUS, cpusNode -> {
+            cpusNode
+                    .addProp(DevicePropertyNames.NUM_ADDRESS_CELLS, 1)
+                    .addProp(DevicePropertyNames.NUM_SIZE_CELLS, 0)
+                    .addProp(DevicePropertyNames.TIMEBASE_FREQUENCY, rtc.getFrequency());
 
-                .putChild("cpu-map", cpuMap -> cpuMap
-                        .putChild("cluster0", cluster -> cluster
-                                .addProp("core0", root.getPHandle(cpu))))
+            cpusNode.putChild("cpu-map", cpuMap -> cpuMap.putChild("cluster0", cluster -> {
+                for (int hartId = 0; hartId < guestCpus.size(); hartId++) {
+                    final int currentHartId = hartId;
+                    cluster.putChild("core" + hartId,
+                            core -> core.addProp("cpu", root.getPHandle(guestCpus.get(currentHartId))));
+                }
+            }));
 
-                .putChild(DeviceNames.CPU, 0, cpuNode -> cpuNode
+            for (int hartId = 0; hartId < guestCpus.size(); hartId++) {
+                final int currentHartId = hartId;
+                final R5CPU currentCpu = guestCpus.get(hartId);
+                cpusNode.putChild(DeviceNames.CPU, (long) hartId, cpuNode -> cpuNode
                         .addProp(DevicePropertyNames.DEVICE_TYPE, DeviceNames.CPU)
-                        .addProp(DevicePropertyNames.REG, 0)
+                        .addProp(DevicePropertyNames.REG, currentHartId)
                         .addProp(DevicePropertyNames.STATUS, "okay")
                         .addProp(DevicePropertyNames.COMPATIBLE, "riscv")
-                        .addProp("riscv,isa", getISAString(cpu))
-
+                        .addProp("riscv,isa", getISAString(currentCpu))
                         .addProp(DevicePropertyNames.MMU_TYPE, "riscv,sv48")
-                        .addProp(DevicePropertyNames.CLOCK_FREQUENCY, cpu.getFrequency())
-
+                        .addProp(DevicePropertyNames.CLOCK_FREQUENCY, currentCpu.getFrequency())
                         .putChild(DeviceNames.INTERRUPT_CONTROLLER, ic -> ic
                                 .addProp(DevicePropertyNames.NUM_INTERRUPT_CELLS, 1)
                                 .addProp(DevicePropertyNames.INTERRUPT_CONTROLLER)
                                 .addProp(DevicePropertyNames.COMPATIBLE, "riscv,cpu-intc")
-                                .addProp(DevicePropertyNames.PHANDLE, ic.getPHandle(cpu)))));
+                                .addProp(DevicePropertyNames.PHANDLE, ic.getPHandle(currentCpu))));
+            }
+        });
 
         root.putChild("soc", soc -> soc
                 .addProp(DevicePropertyNames.NUM_ADDRESS_CELLS, 2)
