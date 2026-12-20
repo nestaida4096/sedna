@@ -138,7 +138,13 @@ public abstract class R5CPUBase implements R5CPU {
     private boolean waitingForInterrupt;
     @Serialized
     private int hartId;
-    private transient Runnable sharedStoreObserver;
+
+    @FunctionalInterface
+    interface SharedStoreObserver {
+        void onStore(long physicalAddress, int size);
+    }
+
+    private transient SharedStoreObserver sharedStoreObserver;
 
     // ------------------------------------------------------------- //
     // Memory access
@@ -236,8 +242,23 @@ public abstract class R5CPUBase implements R5CPU {
     }
 
     /** Installs the board callback used to invalidate other harts' LR/SC reservations. */
-    final void setSharedStoreObserver(final Runnable observer) {
+    final void setSharedStoreObserver(final SharedStoreObserver observer) {
         sharedStoreObserver = observer;
+    }
+
+    /**
+     * Invalidates the LR reservation only when an external store overlaps its address.
+     * The reservation model tracks the exact LR address, matching SC's address check.
+     */
+    public synchronized void invalidateReservation(final long physicalAddress, final long size) {
+        if (reservation_set == -1L || size <= 0L
+                || Long.compareUnsigned(reservation_set, physicalAddress) < 0) {
+            return;
+        }
+        final long offset = reservation_set - physicalAddress;
+        if (Long.compareUnsigned(offset, size) < 0) {
+            reservation_set = -1L;
+        }
     }
 
     @Override
@@ -403,12 +424,9 @@ public abstract class R5CPUBase implements R5CPU {
      */
     protected void onInterpreterMemoryWrite(final long physicalAddress, final int size) {
         onInterpreterMemoryWrite();
-        final Runnable observer = sharedStoreObserver;
-        if (observer != null) {
-            // Board harts are currently stepped serially. Invalidating every other
-            // reservation is conservative and prevents SC from succeeding after a
-            // conflicting store by a different hart.
-            observer.run();
+        final SharedStoreObserver observer = sharedStoreObserver;
+        if (observer != null && physicalAddress != Long.MIN_VALUE && size > 0) {
+            observer.onStore(physicalAddress, size);
         }
     }
 
