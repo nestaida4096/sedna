@@ -226,6 +226,7 @@ public final class R5BoardMultiHartTests {
             for (final R5CPU cpu : board.getCpus()) {
                 cpu.getDebugInterface().setProgramCounter(RAM_BASE);
             }
+            board.setRunning(true);
 
             for (int i = 0; i < 4; i++) {
                 board.stepHarts(1);
