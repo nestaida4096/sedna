@@ -20,6 +20,8 @@ import li.cil.sedna.memory.SimpleMemoryMap;
 import li.cil.sedna.riscv.device.R5CoreLocalInterrupter;
 import li.cil.sedna.riscv.device.R5PlatformLevelInterruptController;
 import li.cil.sedna.riscv.device.R5SystemController;
+import li.cil.sedna.riscv.devicetree.R5CoreLocalInterrupterProvider;
+import li.cil.sedna.riscv.devicetree.R5PlatformLevelInterruptControllerProvider;
 import li.cil.sedna.riscv.exception.R5SystemPowerOffException;
 import li.cil.sedna.riscv.exception.R5SystemResetException;
 
@@ -32,6 +34,14 @@ import java.util.List;
 import java.util.OptionalLong;
 
 public final class R5Board implements Board {
+    // R5Board owns these platform devices, so their standard DTB descriptions must
+    // be available even when the embedding application adds providers for custom devices.
+    static {
+        DeviceTreeRegistry.putProvider(R5CoreLocalInterrupter.class,
+                new R5CoreLocalInterrupterProvider());
+        DeviceTreeRegistry.putProvider(R5PlatformLevelInterruptController.class,
+                new R5PlatformLevelInterruptControllerProvider());
+    }
     private static final long SYSCON_ADDRESS = 0x01000000L;
     private static final long CLINT_ADDRESS = 0x02000000L;
     private static final long PLIC_ADDRESS = 0x0C000000L;
