@@ -204,6 +204,45 @@ public final class R5BoardMultiHartTests {
     }
 
     @Test
+    public void unrelatedHartStoreDoesNotInvalidateReservation() throws Exception {
+        final R5Board board = new R5Board(R5CPU::create, 2);
+        final PhysicalMemory ram = Memory.create(1024 * 1024);
+        assertTrue(board.addDevice(RAM_BASE, ram));
+        try {
+            final long reservedWord = RAM_BASE + 0x100;
+            final long unrelatedWord = RAM_BASE + 0x200;
+            // LR.W x3, (x1); SW x2, 0(x1); SC.W x4, x2, (x1).
+            board.getMemoryMap().store(RAM_BASE, 0x1000A1AF, Sizes.SIZE_32_LOG2);
+            board.getMemoryMap().store(RAM_BASE + 4, 0x0020A023, Sizes.SIZE_32_LOG2);
+            board.getMemoryMap().store(RAM_BASE + 8, 0x1820A22F, Sizes.SIZE_32_LOG2);
+            board.getMemoryMap().store(reservedWord, 7, Sizes.SIZE_32_LOG2);
+            board.getMemoryMap().store(unrelatedWord, 0, Sizes.SIZE_32_LOG2);
+
+            final R5CPUBase reservingHart = (R5CPUBase) board.getCpus().get(1);
+            reservingHart.getDebugInterface().getGeneralRegisters()[1] = reservedWord;
+            reservingHart.getDebugInterface().getGeneralRegisters()[2] = 99;
+            reservingHart.getDebugInterface().setProgramCounter(RAM_BASE);
+            reservingHart.step(1);
+
+            final R5CPUBase otherHart = (R5CPUBase) board.getCpus().get(0);
+            otherHart.getDebugInterface().getGeneralRegisters()[1] = unrelatedWord;
+            otherHart.getDebugInterface().getGeneralRegisters()[2] = 42;
+            otherHart.getDebugInterface().setProgramCounter(RAM_BASE + 4);
+            otherHart.step(1);
+
+            reservingHart.getDebugInterface().setProgramCounter(RAM_BASE + 8);
+            reservingHart.step(1);
+            assertEquals(0, reservingHart.getDebugInterface().getGeneralRegisters()[4],
+                    "an unrelated write must not invalidate this LR reservation");
+            assertEquals(99, board.getMemoryMap().load(reservedWord, Sizes.SIZE_32_LOG2));
+            assertEquals(42, board.getMemoryMap().load(unrelatedWord, Sizes.SIZE_32_LOG2));
+        } finally {
+            board.removeDevice(ram);
+            ram.close();
+        }
+    }
+
+    @Test
     public void resetRestoresEveryHart() {
         final R5Board board = new R5Board(R5CPU::create, 4);
         for (final R5CPU cpu : board.getCpus()) {
