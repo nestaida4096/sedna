@@ -214,4 +214,30 @@ public final class R5BoardMultiHartTests {
             assertEquals(0, cpu.getDebugInterface().getGeneralRegisters()[7]);
         }
     }
+
+    @Test
+    public void distributesSmallRemainderBudgetsRoundRobin() throws Exception {
+        final R5Board board = new R5Board(R5CPU::create, 4);
+        final PhysicalMemory ram = Memory.create(1024 * 1024);
+        assertTrue(board.addDevice(RAM_BASE, ram));
+        try {
+            // addi x1, x1, 1
+            board.getMemoryMap().store(RAM_BASE, 0x00108093, Sizes.SIZE_32_LOG2);
+            for (final R5CPU cpu : board.getCpus()) {
+                cpu.getDebugInterface().setProgramCounter(RAM_BASE);
+            }
+
+            for (int i = 0; i < 4; i++) {
+                board.stepHarts(1);
+            }
+            for (final R5CPU cpu : board.getCpus()) {
+                assertEquals(1, cpu.getInstructionsRetired(),
+                        "remainder cycles must rotate instead of always favoring hart zero");
+            }
+        } finally {
+            board.removeDevice(ram);
+            ram.close();
+        }
+    }
+
 }
