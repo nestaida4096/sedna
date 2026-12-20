@@ -118,16 +118,16 @@ public final class R5BoardMultiHartTests {
             hart1.getDebugInterface().getGeneralRegisters()[1] = sharedWord;
             hart1.getDebugInterface().getGeneralRegisters()[2] = 99;
             hart1.getDebugInterface().setProgramCounter(RAM_BASE);
-            hart1.step(1);
+            hart1.getDebugInterface().step();
             assertEquals(7, hart1.getDebugInterface().getGeneralRegisters()[3]);
 
             hart0.getDebugInterface().getGeneralRegisters()[1] = sharedWord;
             hart0.getDebugInterface().getGeneralRegisters()[2] = 42;
             hart0.getDebugInterface().setProgramCounter(RAM_BASE + 4);
-            hart0.step(1);
+            hart0.getDebugInterface().step();
 
             hart1.getDebugInterface().setProgramCounter(RAM_BASE + 8);
-            hart1.step(1);
+            hart1.getDebugInterface().step();
             assertEquals(1, hart1.getDebugInterface().getGeneralRegisters()[4],
                     "SC must fail after a conflicting store by another hart");
             assertEquals(42, board.getMemoryMap().load(sharedWord, Sizes.SIZE_32_LOG2));
@@ -194,18 +194,18 @@ public final class R5BoardMultiHartTests {
             hart0.getDebugInterface().getGeneralRegisters()[1] = sharedWord;
             hart0.getDebugInterface().getGeneralRegisters()[2] = 42;
             hart0.getDebugInterface().setProgramCounter(RAM_BASE);
-            hart0.step(1);
+            hart0.getDebugInterface().step();
             assertEquals(42, board.getMemoryMap().load(sharedWord, Sizes.SIZE_32_LOG2));
 
             hart1.getDebugInterface().getGeneralRegisters()[1] = sharedWord;
             hart1.getDebugInterface().getGeneralRegisters()[2] = 5;
             hart1.getDebugInterface().setProgramCounter(RAM_BASE + 4);
-            hart1.step(1);
+            hart1.getDebugInterface().step();
             assertEquals(42, hart1.getDebugInterface().getGeneralRegisters()[3]);
             assertEquals(47, board.getMemoryMap().load(sharedWord, Sizes.SIZE_32_LOG2));
 
             hart0.getDebugInterface().setProgramCounter(RAM_BASE + 8);
-            hart0.step(1);
+            hart0.getDebugInterface().step();
             assertEquals(47, hart0.getDebugInterface().getGeneralRegisters()[4]);
         } finally {
             board.removeDevice(ram);
@@ -233,16 +233,16 @@ public final class R5BoardMultiHartTests {
             reservingHart.getDebugInterface().getGeneralRegisters()[1] = reservedWord;
             reservingHart.getDebugInterface().getGeneralRegisters()[2] = 99;
             reservingHart.getDebugInterface().setProgramCounter(RAM_BASE);
-            reservingHart.step(1);
+            reservingHart.getDebugInterface().step();
 
             final R5CPUBase otherHart = (R5CPUBase) board.getCpus().get(0);
             otherHart.getDebugInterface().getGeneralRegisters()[1] = unrelatedWord;
             otherHart.getDebugInterface().getGeneralRegisters()[2] = 42;
             otherHart.getDebugInterface().setProgramCounter(RAM_BASE + 4);
-            otherHart.step(1);
+            otherHart.getDebugInterface().step();
 
             reservingHart.getDebugInterface().setProgramCounter(RAM_BASE + 8);
-            reservingHart.step(1);
+            reservingHart.getDebugInterface().step();
             assertEquals(0, reservingHart.getDebugInterface().getGeneralRegisters()[4],
                     "an unrelated write must not invalidate this LR reservation");
             assertEquals(99, board.getMemoryMap().load(reservedWord, Sizes.SIZE_32_LOG2));
@@ -271,16 +271,21 @@ public final class R5BoardMultiHartTests {
         final PhysicalMemory ram = Memory.create(1024 * 1024);
         assertTrue(board.addDevice(RAM_BASE, ram));
         try {
-            // addi x1, x1, 1
-            board.getMemoryMap().store(RAM_BASE, 0x00108093, Sizes.SIZE_32_LOG2);
+            // WFI: after entering the wait state, step(cycles) advances mcycle
+            // without executing additional instructions or accumulating trace debt.
+            board.getMemoryMap().store(RAM_BASE, 0x10500073, Sizes.SIZE_32_LOG2);
             resetHarts(board, RAM_BASE);
+            for (final R5CPU cpu : board.getCpus()) {
+                cpu.getDebugInterface().step();
+            }
+            final long[] before = board.getCpus().stream().mapToLong(R5CPU::getTime).toArray();
             board.setRunning(true);
 
             for (int i = 0; i < 4; i++) {
                 board.stepHarts(1);
             }
-            for (final R5CPU cpu : board.getCpus()) {
-                assertEquals(1, cpu.getInstructionsRetired(),
+            for (int hartId = 0; hartId < board.getHartCount(); hartId++) {
+                assertEquals(before[hartId] + 1L, board.getCpus().get(hartId).getTime(),
                         "remainder cycles must rotate instead of always favoring hart zero");
             }
         } finally {
