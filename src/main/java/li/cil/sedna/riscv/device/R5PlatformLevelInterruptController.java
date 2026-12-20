@@ -35,8 +35,8 @@ public class R5PlatformLevelInterruptController implements MemoryMappedDevice, I
     private final int hartCount;
     private final int contextCount;
     private final int sourceWords;
-    private final Interrupt[] interruptByContext;
-    private final InterruptController[] hartControllers;
+    private final transient Interrupt[] interruptByContext;
+    private final transient InterruptController[] hartControllers;
     private final int[] priorityBySource;
     private final int[] thresholdByContext;
     private final AtomicInteger[] pending;
