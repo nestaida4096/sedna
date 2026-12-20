@@ -75,7 +75,15 @@ public final class R5BoardMultiHartTests {
         try {
             board.initialize(RAM_BASE);
             final long dtbAddress = board.getMemoryMap().load(0x1010, Sizes.SIZE_64_LOG2);
-            final byte[] bytes = new byte[8192];
+            final byte[] header = new byte[8];
+            for (int i = 0; i < header.length; i++) {
+                header[i] = (byte) board.getMemoryMap().load(dtbAddress + i, Sizes.SIZE_8_LOG2);
+            }
+            final int totalSize = java.nio.ByteBuffer.wrap(header)
+                    .order(java.nio.ByteOrder.BIG_ENDIAN).getInt(4);
+            assertTrue(totalSize >= 40 && totalSize <= 64 * 1024,
+                    "invalid FDT total size: " + totalSize);
+            final byte[] bytes = new byte[totalSize];
             for (int i = 0; i < bytes.length; i++) {
                 bytes[i] = (byte) board.getMemoryMap().load(dtbAddress + i, Sizes.SIZE_8_LOG2);
             }
@@ -98,6 +106,7 @@ public final class R5BoardMultiHartTests {
             board.initialize(RAM_BASE);
             final R5CPUBase hart0 = (R5CPUBase) board.getCpus().get(0);
             final R5CPUBase hart1 = (R5CPUBase) board.getCpus().get(1);
+            resetHarts(board, RAM_BASE);
             final long sharedWord = RAM_BASE + 0x100;
 
             // LR.W x3, (x1); SW x2, 0(x1); SC.W x4, x2, (x1).
@@ -181,6 +190,7 @@ public final class R5BoardMultiHartTests {
 
             final R5CPUBase hart0 = (R5CPUBase) board.getCpus().get(0);
             final R5CPUBase hart1 = (R5CPUBase) board.getCpus().get(1);
+            resetHarts(board, RAM_BASE);
             hart0.getDebugInterface().getGeneralRegisters()[1] = sharedWord;
             hart0.getDebugInterface().getGeneralRegisters()[2] = 42;
             hart0.getDebugInterface().setProgramCounter(RAM_BASE);
@@ -219,6 +229,7 @@ public final class R5BoardMultiHartTests {
             board.getMemoryMap().store(unrelatedWord, 0, Sizes.SIZE_32_LOG2);
 
             final R5CPUBase reservingHart = (R5CPUBase) board.getCpus().get(1);
+            resetHarts(board, RAM_BASE);
             reservingHart.getDebugInterface().getGeneralRegisters()[1] = reservedWord;
             reservingHart.getDebugInterface().getGeneralRegisters()[2] = 99;
             reservingHart.getDebugInterface().setProgramCounter(RAM_BASE);
@@ -262,9 +273,7 @@ public final class R5BoardMultiHartTests {
         try {
             // addi x1, x1, 1
             board.getMemoryMap().store(RAM_BASE, 0x00108093, Sizes.SIZE_32_LOG2);
-            for (final R5CPU cpu : board.getCpus()) {
-                cpu.getDebugInterface().setProgramCounter(RAM_BASE);
-            }
+            resetHarts(board, RAM_BASE);
             board.setRunning(true);
 
             for (int i = 0; i < 4; i++) {
@@ -277,6 +286,13 @@ public final class R5BoardMultiHartTests {
         } finally {
             board.removeDevice(ram);
             ram.close();
+        }
+    }
+
+    private static void resetHarts(final R5Board board, final long programCounter) {
+        for (final R5CPU cpu : board.getCpus()) {
+            ((R5CPUBase) cpu).reset(true, programCounter);
+            cpu.setXLEN(R5.XLEN_64);
         }
     }
 
