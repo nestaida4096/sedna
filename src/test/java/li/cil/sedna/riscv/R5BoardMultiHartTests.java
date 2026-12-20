@@ -127,4 +127,84 @@ public final class R5BoardMultiHartTests {
             ram.close();
         }
     }
+
+    @Test
+    public void routesPlicSupervisorInterruptToSelectedHart() throws Exception {
+        final R5Board board = new R5Board(R5CPU::create, 2);
+        final R5PlatformLevelInterruptController plic =
+                (R5PlatformLevelInterruptController) board.getMemoryMap()
+                        .getMemoryRange(PLIC_BASE).orElseThrow().device;
+
+        plic.store(0x000004, 3, Sizes.SIZE_32_LOG2);
+        plic.store(0x002000 + 3 * 0x80, 1 << 1, Sizes.SIZE_32_LOG2); // Hart 1 supervisor enable.
+        plic.raiseInterrupts(1 << 1);
+
+        final int supervisorExternalMask = 1 << R5.SEIP_SHIFT;
+        assertEquals(0, board.getCpus().get(0).getRaisedInterrupts() & supervisorExternalMask);
+        assertNotEquals(0, board.getCpus().get(1).getRaisedInterrupts() & supervisorExternalMask);
+        assertEquals(1, plic.load(0x200000 + 3 * 0x1000 + 4, Sizes.SIZE_32_LOG2));
+        assertEquals(0, board.getCpus().get(1).getRaisedInterrupts() & supervisorExternalMask);
+        plic.store(0x200000 + 3 * 0x1000 + 4, 1, Sizes.SIZE_32_LOG2); // Complete source 1.
+        assertEquals(0, board.getCpus().get(1).getRaisedInterrupts() & supervisorExternalMask);
+    }
+
+    @Test
+    public void routesClintTimerInterruptToSelectedHart() throws Exception {
+        final R5Board board = new R5Board(R5CPU::create, 2);
+        final li.cil.sedna.riscv.device.R5CoreLocalInterrupter clint =
+                (li.cil.sedna.riscv.device.R5CoreLocalInterrupter) board.getMemoryMap()
+                        .getMemoryRange(0x02000000L).orElseThrow().device;
+
+        clint.store(0x4008, 0, Sizes.SIZE_64_LOG2); // mtimecmp for hart 1.
+        clint.step(1); // Equal mtime/mtimecmp is due.
+        final int timerMask = 1 << R5.MTIP_SHIFT;
+        assertEquals(0, board.getCpus().get(0).getRaisedInterrupts() & timerMask);
+        assertNotEquals(0, board.getCpus().get(1).getRaisedInterrupts() & timerMask);
+    }
+
+    @Test
+    public void sharedRamWritesAndAmoAreVisibleAcrossHarts() {
+        final R5Board board = new R5Board(R5CPU::create, 2);
+        final long sharedWord = RAM_BASE + 0x100;
+        final long[] instructions = {
+                0x0020A023L, // sw x2, 0(x1)
+                0x0020A1AFL, // amoadd.w x3, x2, (x1)
+                0x0000A203L  // lw x4, 0(x1)
+        };
+        for (int i = 0; i < instructions.length; i++) {
+            board.getMemoryMap().store(RAM_BASE + i * 4L, instructions[i], Sizes.SIZE_32_LOG2);
+        }
+        board.getMemoryMap().store(sharedWord, 0, Sizes.SIZE_32_LOG2);
+
+        final R5CPUBase hart0 = (R5CPUBase) board.getCpus().get(0);
+        final R5CPUBase hart1 = (R5CPUBase) board.getCpus().get(1);
+        hart0.getDebugInterface().getGeneralRegisters()[1] = sharedWord;
+        hart0.getDebugInterface().getGeneralRegisters()[2] = 42;
+        hart0.getDebugInterface().setProgramCounter(RAM_BASE);
+        hart0.step(1);
+        assertEquals(42, board.getMemoryMap().load(sharedWord, Sizes.SIZE_32_LOG2));
+
+        hart1.getDebugInterface().getGeneralRegisters()[1] = sharedWord;
+        hart1.getDebugInterface().getGeneralRegisters()[2] = 5;
+        hart1.getDebugInterface().setProgramCounter(RAM_BASE + 4);
+        hart1.step(1);
+        assertEquals(42, hart1.getDebugInterface().getGeneralRegisters()[3]);
+        assertEquals(47, board.getMemoryMap().load(sharedWord, Sizes.SIZE_32_LOG2));
+
+        hart0.getDebugInterface().setProgramCounter(RAM_BASE + 8);
+        hart0.step(1);
+        assertEquals(47, hart0.getDebugInterface().getGeneralRegisters()[4]);
+    }
+
+    @Test
+    public void resetRestoresEveryHart() {
+        final R5Board board = new R5Board(R5CPU::create, 4);
+        for (final R5CPU cpu : board.getCpus()) {
+            cpu.getDebugInterface().getGeneralRegisters()[7] = 1234;
+        }
+        board.reset();
+        for (final R5CPU cpu : board.getCpus()) {
+            assertEquals(0, cpu.getDebugInterface().getGeneralRegisters()[7]);
+        }
+    }
 }
