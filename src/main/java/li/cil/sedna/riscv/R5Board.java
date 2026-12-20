@@ -53,6 +53,7 @@ public final class R5Board implements Board {
     private final R5CPU cpu;
     @Serialized
     private final List<R5CPU> additionalCpus = new ArrayList<>();
+    private transient volatile List<R5CPU> cpuView;
     @Serialized
     private final R5CoreLocalInterrupter clint;
     @Serialized
@@ -159,10 +160,20 @@ public final class R5Board implements Board {
 
     /** Returns all guest harts in architectural hart-ID order. */
     public List<R5CPU> getCpus() {
-        final List<R5CPU> result = new ArrayList<>(1 + additionalCpus.size());
-        result.add(cpu);
-        result.addAll(additionalCpus);
-        return Collections.unmodifiableList(result);
+        List<R5CPU> result = cpuView;
+        if (result == null) {
+            synchronized (this) {
+                result = cpuView;
+                if (result == null) {
+                    final List<R5CPU> created = new ArrayList<>(1 + additionalCpus.size());
+                    created.add(cpu);
+                    created.addAll(additionalCpus);
+                    result = Collections.unmodifiableList(created);
+                    cpuView = result;
+                }
+            }
+        }
+        return result;
     }
 
     public int getHartCount() {
