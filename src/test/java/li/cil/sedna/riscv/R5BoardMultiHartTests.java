@@ -163,37 +163,44 @@ public final class R5BoardMultiHartTests {
     }
 
     @Test
-    public void sharedRamWritesAndAmoAreVisibleAcrossHarts() {
+    public void sharedRamWritesAndAmoAreVisibleAcrossHarts() throws Exception {
         final R5Board board = new R5Board(R5CPU::create, 2);
-        final long sharedWord = RAM_BASE + 0x100;
-        final long[] instructions = {
-                0x0020A023L, // sw x2, 0(x1)
-                0x0020A1AFL, // amoadd.w x3, x2, (x1)
-                0x0000A203L  // lw x4, 0(x1)
-        };
-        for (int i = 0; i < instructions.length; i++) {
-            board.getMemoryMap().store(RAM_BASE + i * 4L, instructions[i], Sizes.SIZE_32_LOG2);
+        final PhysicalMemory ram = Memory.create(1024 * 1024);
+        assertTrue(board.addDevice(RAM_BASE, ram));
+        try {
+            final long sharedWord = RAM_BASE + 0x100;
+            final long[] instructions = {
+                    0x0020A023L, // sw x2, 0(x1)
+                    0x0020A1AFL, // amoadd.w x3, x2, (x1)
+                    0x0000A203L  // lw x4, 0(x1)
+            };
+            for (int i = 0; i < instructions.length; i++) {
+                board.getMemoryMap().store(RAM_BASE + i * 4L, instructions[i], Sizes.SIZE_32_LOG2);
+            }
+            board.getMemoryMap().store(sharedWord, 0, Sizes.SIZE_32_LOG2);
+
+            final R5CPUBase hart0 = (R5CPUBase) board.getCpus().get(0);
+            final R5CPUBase hart1 = (R5CPUBase) board.getCpus().get(1);
+            hart0.getDebugInterface().getGeneralRegisters()[1] = sharedWord;
+            hart0.getDebugInterface().getGeneralRegisters()[2] = 42;
+            hart0.getDebugInterface().setProgramCounter(RAM_BASE);
+            hart0.step(1);
+            assertEquals(42, board.getMemoryMap().load(sharedWord, Sizes.SIZE_32_LOG2));
+
+            hart1.getDebugInterface().getGeneralRegisters()[1] = sharedWord;
+            hart1.getDebugInterface().getGeneralRegisters()[2] = 5;
+            hart1.getDebugInterface().setProgramCounter(RAM_BASE + 4);
+            hart1.step(1);
+            assertEquals(42, hart1.getDebugInterface().getGeneralRegisters()[3]);
+            assertEquals(47, board.getMemoryMap().load(sharedWord, Sizes.SIZE_32_LOG2));
+
+            hart0.getDebugInterface().setProgramCounter(RAM_BASE + 8);
+            hart0.step(1);
+            assertEquals(47, hart0.getDebugInterface().getGeneralRegisters()[4]);
+        } finally {
+            board.removeDevice(ram);
+            ram.close();
         }
-        board.getMemoryMap().store(sharedWord, 0, Sizes.SIZE_32_LOG2);
-
-        final R5CPUBase hart0 = (R5CPUBase) board.getCpus().get(0);
-        final R5CPUBase hart1 = (R5CPUBase) board.getCpus().get(1);
-        hart0.getDebugInterface().getGeneralRegisters()[1] = sharedWord;
-        hart0.getDebugInterface().getGeneralRegisters()[2] = 42;
-        hart0.getDebugInterface().setProgramCounter(RAM_BASE);
-        hart0.step(1);
-        assertEquals(42, board.getMemoryMap().load(sharedWord, Sizes.SIZE_32_LOG2));
-
-        hart1.getDebugInterface().getGeneralRegisters()[1] = sharedWord;
-        hart1.getDebugInterface().getGeneralRegisters()[2] = 5;
-        hart1.getDebugInterface().setProgramCounter(RAM_BASE + 4);
-        hart1.step(1);
-        assertEquals(42, hart1.getDebugInterface().getGeneralRegisters()[3]);
-        assertEquals(47, board.getMemoryMap().load(sharedWord, Sizes.SIZE_32_LOG2));
-
-        hart0.getDebugInterface().setProgramCounter(RAM_BASE + 8);
-        hart0.step(1);
-        assertEquals(47, hart0.getDebugInterface().getGeneralRegisters()[4]);
     }
 
     @Test
