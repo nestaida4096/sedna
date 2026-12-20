@@ -362,6 +362,16 @@ public abstract class R5CPUBase implements R5CPU {
         return false;
     }
 
+    /**
+     * Whether a failed alternate-engine attempt must hand exactly one instruction to the
+     * interpreter before retrying the alternate engine. This is intended for precise DBT
+     * boundaries (unsupported instructions, cold regions and guest exceptions); ordinary
+     * interpreter-only execution keeps trace batching.
+     */
+    protected boolean shouldInterpretSingleStepAfterNativeFallback() {
+        return false;
+    }
+
     /** Called after an interpreter-side store so alternate engines can invalidate shared state. */
     protected void onInterpreterMemoryWrite() {
     }
@@ -462,7 +472,7 @@ public abstract class R5CPUBase implements R5CPU {
                 if (pendingAfterNative != 0 && raiseInterrupt(pendingAfterNative)) {
                     continue;
                 }
-                interpret(false, false);
+                interpret(shouldInterpretSingleStepAfterNativeFallback(), false);
             }
         }
 
