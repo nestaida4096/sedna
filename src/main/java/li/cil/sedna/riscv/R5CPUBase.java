@@ -391,9 +391,16 @@ public abstract class R5CPUBase implements R5CPU {
      * S/U mode is deliberately left to the interpreter until native Sv39 translation exists.
      */
     protected final boolean isNativePhysicalExecutionAllowed() {
-        return xlen == R5.XLEN_64
-                && priv == R5.PRIVILEGE_M
-                && (mstatus & R5.STATUS_MPRV_MASK) == 0;
+        if (xlen != R5.XLEN_64 || (mstatus & R5.STATUS_MPRV_MASK) != 0) {
+            return false;
+        }
+
+        // M-mode ignores SATP when MPRV is clear. S-mode is also physically
+        // addressed while SATP.MODE= Bare, so the Native RAM subset is safe there.
+        // Sv39/Sv48/Sv57 and U-mode still require Sedna's translation/permission path.
+        return priv == R5.PRIVILEGE_M
+                || (priv == R5.PRIVILEGE_S
+                    && (satp & R5.SATP_MODE_MASK64) == R5.SATP_MODE_NONE);
     }
 
     /** Native execution bypasses Sedna's breakpoint checks, so it must yield while any are set. */
