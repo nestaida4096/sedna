@@ -378,6 +378,7 @@ public final class R5Board implements Board {
 
     @Override
     public void reset() {
+        nextHartRemainder = 0;
         for (final R5CPU currentCpu : getCpus()) {
             currentCpu.reset();
         }
