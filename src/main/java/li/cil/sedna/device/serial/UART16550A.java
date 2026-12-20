@@ -119,7 +119,9 @@ public final class UART16550A implements Resettable, Steppable, MemoryMappedDevi
     private byte fcr;
     private byte lcr;
     private byte mcr;
-    private byte lsr;
+    // Native DBT reads the ordinary line-status state without crossing JNI into the Java MemoryMap.
+    // Volatile publication keeps asynchronous serial input and device-side status changes visible.
+    private volatile byte lsr;
     private byte msr;
     private byte scr;
     private short dl;
