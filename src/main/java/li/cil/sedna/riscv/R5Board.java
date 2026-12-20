@@ -157,6 +157,18 @@ public final class R5Board implements Board {
         return cpu;
     }
 
+    /** Returns all guest harts in architectural hart-ID order. */
+    public List<R5CPU> getCpus() {
+        final List<R5CPU> result = new ArrayList<>(1 + additionalCpus.size());
+        result.add(cpu);
+        result.addAll(additionalCpus);
+        return Collections.unmodifiableList(result);
+    }
+
+    public int getHartCount() {
+        return 1 + additionalCpus.size();
+    }
+
     @Override
     public MemoryMap getMemoryMap() {
         return memoryMap;
@@ -202,7 +214,9 @@ public final class R5Board implements Board {
             steppableDevices.add((Steppable) device);
         }
 
-        cpu.invalidateCaches();
+        for (final R5CPU currentCpu : getCpus()) {
+            currentCpu.invalidateCaches();
+        }
 
         return true;
     }
@@ -230,7 +244,9 @@ public final class R5Board implements Board {
             standardOutputDevice = null;
         }
 
-        cpu.invalidateCaches();
+        for (final R5CPU currentCpu : getCpus()) {
+            currentCpu.invalidateCaches();
+        }
     }
 
     @Override
@@ -301,7 +317,9 @@ public final class R5Board implements Board {
 
     @Override
     public void reset() {
-        cpu.reset();
+        for (final R5CPU currentCpu : getCpus()) {
+            currentCpu.reset();
+        }
 
         for (final MemoryMappedDevice device : devices) {
             if (device instanceof Resettable) {
