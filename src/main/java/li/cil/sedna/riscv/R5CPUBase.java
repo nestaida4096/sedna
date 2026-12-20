@@ -231,6 +231,10 @@ public abstract class R5CPUBase implements R5CPU {
         hartId = value;
     }
 
+    public final int getHartId() {
+        return hartId;
+    }
+
     /** Installs the board callback used to invalidate other harts' LR/SC reservations. */
     final void setSharedStoreObserver(final Runnable observer) {
         sharedStoreObserver = observer;
