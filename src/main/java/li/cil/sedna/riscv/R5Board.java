@@ -315,6 +315,50 @@ public final class R5Board implements Board {
         }
     }
 
+    /**
+     * Steps a total cycle budget distributed across all configured harts.
+     * Peripheral devices advance once using the longest per-hart slice.
+     */
+    public void stepHarts(final int totalCycles) {
+        if (totalCycles < 0) {
+            throw new IllegalArgumentException("Cycle budget must not be negative.");
+        }
+        if (!isRunning() || totalCycles == 0) {
+            return;
+        }
+
+        if (gdbStub != null) {
+            gdbStub.poll();
+            if (gdbStub.isHalted()) {
+                return;
+            }
+        }
+
+        try {
+            final List<R5CPU> harts = getCpus();
+            final int cyclesPerHart = totalCycles / harts.size();
+            final int remainder = totalCycles % harts.size();
+            for (int hartId = 0; hartId < harts.size(); hartId++) {
+                harts.get(hartId).step(cyclesPerHart + (hartId < remainder ? 1 : 0));
+            }
+
+            final int peripheralCycles = cyclesPerHart + (remainder > 0 ? 1 : 0);
+            if (peripheralCycles > 0) {
+                for (final Steppable device : steppableDevices) {
+                    if (!(device instanceof R5CPU)) {
+                        device.step(peripheralCycles);
+                    }
+                }
+            }
+        } catch (final R5SystemResetException e) {
+            reset();
+            isRestarting = true;
+        } catch (final R5SystemPowerOffException e) {
+            reset();
+            isRunning = false;
+        }
+    }
+
     @Override
     public void reset() {
         for (final R5CPU currentCpu : getCpus()) {
