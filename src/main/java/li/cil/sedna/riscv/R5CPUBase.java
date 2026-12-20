@@ -136,6 +136,15 @@ public abstract class R5CPUBase implements R5CPU {
     // Misc. state
     private int priv; // Current privilege level.
     private boolean waitingForInterrupt;
+    @Serialized
+    private int hartId;
+
+    @FunctionalInterface
+    interface SharedStoreObserver {
+        void onStore(long physicalAddress, int size);
+    }
+
+    private transient SharedStoreObserver sharedStoreObserver;
 
     // ------------------------------------------------------------- //
     // Memory access
@@ -218,6 +227,38 @@ public abstract class R5CPUBase implements R5CPU {
         }
 
         reset();
+    }
+
+    /** Sets the architectural hart ID before this CPU is attached to a board. */
+    public final void setHartId(final int value) {
+        if (value < 0) {
+            throw new IllegalArgumentException("Hart ID must not be negative.");
+        }
+        hartId = value;
+    }
+
+    public final int getHartId() {
+        return hartId;
+    }
+
+    /** Installs the board callback used to invalidate other harts' LR/SC reservations. */
+    final void setSharedStoreObserver(final SharedStoreObserver observer) {
+        sharedStoreObserver = observer;
+    }
+
+    /**
+     * Invalidates the LR reservation only when an external store overlaps its address.
+     * The reservation model tracks the exact LR address, matching SC's address check.
+     */
+    public synchronized void invalidateReservation(final long physicalAddress, final long size) {
+        if (reservation_set == -1L || size <= 0L
+                || Long.compareUnsigned(reservation_set, physicalAddress) < 0) {
+            return;
+        }
+        final long offset = reservation_set - physicalAddress;
+        if (Long.compareUnsigned(offset, size) < 0) {
+            reservation_set = -1L;
+        }
     }
 
     @Override
@@ -383,6 +424,10 @@ public abstract class R5CPUBase implements R5CPU {
      */
     protected void onInterpreterMemoryWrite(final long physicalAddress, final int size) {
         onInterpreterMemoryWrite();
+        final SharedStoreObserver observer = sharedStoreObserver;
+        if (observer != null && physicalAddress != Long.MIN_VALUE && size > 0) {
+            observer.onStore(physicalAddress, size);
+        }
     }
 
     /**
@@ -856,7 +901,7 @@ public abstract class R5CPUBase implements R5CPU {
                 return 0; // Not implemented.
             }
             case R5CSR.MHARTID -> {
-                return 0; // Single, primary hart.
+                return hartId;
             }
             default -> throw new R5IllegalInstructionException();
         }

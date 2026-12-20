@@ -52,6 +52,10 @@ public final class R5Board implements Board {
     @Serialized
     private final R5CPU cpu;
     @Serialized
+    private final List<R5CPU> additionalCpus = new ArrayList<>();
+    private transient volatile List<R5CPU> cpuView;
+    private transient int nextHartRemainder;
+    @Serialized
     private final R5CoreLocalInterrupter clint;
     @Serialized
     private final R5PlatformLevelInterruptController plic;
@@ -74,32 +78,75 @@ public final class R5Board implements Board {
      * to the CLINT and PLIC exactly like the default Sedna CPU.</p>
      */
     public R5Board(final R5CPUFactory cpuFactory) {
+        this(cpuFactory, 1);
+    }
+
+    /**
+     * Creates a time-sliced multi-hart board. Harts share physical memory and are
+     * stepped sequentially, preserving instruction-boundary atomicity.
+     * Native execution engines remain restricted to single-hart boards.
+     */
+    public R5Board(final R5CPUFactory cpuFactory, final int hartCount) {
         if (cpuFactory == null) {
             throw new NullPointerException("cpuFactory");
         }
+        if (hartCount < 1 || hartCount > 64) {
+            throw new IllegalArgumentException("Hart count must be between 1 and 64.");
+        }
 
         memoryMap = new SimpleMemoryMap();
-        cpu = cpuFactory.create(memoryMap);
-        if (cpu == null) {
-            throw new IllegalArgumentException("CPU factory returned null");
+        final List<R5CPU> createdCpus = new ArrayList<>(hartCount);
+        for (int hartId = 0; hartId < hartCount; hartId++) {
+            final R5CPU createdCpu = cpuFactory.create(memoryMap, hartId);
+            if (createdCpu == null) {
+                throw new IllegalArgumentException("CPU factory returned null for hart " + hartId);
+            }
+            if (hartCount > 1 && (!(createdCpu instanceof R5CPUBase)
+                    || createdCpu instanceof R5CPUWithNativeExecution)) {
+                throw new IllegalArgumentException(
+                        "Multi-hart boards require Sedna interpreter CPUs; native DBT is single-hart only.");
+            }
+            createdCpus.add(createdCpu);
+        }
+
+        cpu = createdCpus.get(0);
+        additionalCpus.addAll(createdCpus.subList(1, createdCpus.size()));
+        for (R5CPU currentCpu : createdCpus) {
+            if (currentCpu instanceof R5CPUBase base) {
+                base.setSharedStoreObserver((address, size) ->
+                        invalidateOtherHartReservations(currentCpu, address, size));
+            }
         }
         rtc = cpu;
 
         flash = new FlashMemoryDevice(FLASH_SIZE);
         clint = new R5CoreLocalInterrupter(rtc);
-        plic = new R5PlatformLevelInterruptController();
+        plic = new R5PlatformLevelInterruptController(hartCount);
+        steppableDevices.addAll(createdCpus);
 
-        steppableDevices.add(cpu);
+        for (int hartId = 0; hartId < createdCpus.size(); hartId++) {
+            final R5CPU currentCpu = createdCpus.get(hartId);
+            clint.putHart(hartId, currentCpu);
+            plic.setHart(hartId, currentCpu);
+        }
 
-        // Wire up interrupts.
-        clint.putHart(0, cpu);
-        plic.setHart(cpu);
-
-        // Map devices to memory.
         addDevice(SYSCON_ADDRESS, new R5SystemController());
         addDevice(CLINT_ADDRESS, clint);
         addDevice(PLIC_ADDRESS, plic);
         addDevice(FLASH_ADDRESS, flash);
+    }
+
+    private void invalidateOtherHartReservations(
+            final R5CPU writer, final long physicalAddress, final int size) {
+        for (final R5CPU currentCpu : getCpus()) {
+            if (currentCpu != writer) {
+                if (currentCpu instanceof R5CPUBase base) {
+                    base.invalidateReservation(physicalAddress, size);
+                } else {
+                    currentCpu.invalidateReservation();
+                }
+            }
+        }
     }
 
     public boolean isRunning() {
@@ -116,6 +163,28 @@ public final class R5Board implements Board {
 
     public R5CPU getCpu() {
         return cpu;
+    }
+
+    /** Returns all guest harts in architectural hart-ID order. */
+    public List<R5CPU> getCpus() {
+        List<R5CPU> result = cpuView;
+        if (result == null) {
+            synchronized (this) {
+                result = cpuView;
+                if (result == null) {
+                    final List<R5CPU> created = new ArrayList<>(1 + additionalCpus.size());
+                    created.add(cpu);
+                    created.addAll(additionalCpus);
+                    result = Collections.unmodifiableList(created);
+                    cpuView = result;
+                }
+            }
+        }
+        return result;
+    }
+
+    public int getHartCount() {
+        return 1 + additionalCpus.size();
     }
 
     @Override
@@ -163,7 +232,9 @@ public final class R5Board implements Board {
             steppableDevices.add((Steppable) device);
         }
 
-        cpu.invalidateCaches();
+        for (final R5CPU currentCpu : getCpus()) {
+            currentCpu.invalidateCaches();
+        }
 
         return true;
     }
@@ -191,7 +262,9 @@ public final class R5Board implements Board {
             standardOutputDevice = null;
         }
 
-        cpu.invalidateCaches();
+        for (final R5CPU currentCpu : getCpus()) {
+            currentCpu.invalidateCaches();
+        }
     }
 
     @Override
@@ -260,9 +333,61 @@ public final class R5Board implements Board {
         }
     }
 
+    /**
+     * Steps a total cycle budget distributed across all configured harts.
+     * Peripheral devices advance once using the longest per-hart slice.
+     */
+    public void stepHarts(final int totalCycles) {
+        if (totalCycles < 0) {
+            throw new IllegalArgumentException("Cycle budget must not be negative.");
+        }
+        if (!isRunning() || totalCycles == 0) {
+            return;
+        }
+
+        if (gdbStub != null) {
+            gdbStub.poll();
+            if (gdbStub.isHalted()) {
+                return;
+            }
+        }
+
+        try {
+            final List<R5CPU> harts = getCpus();
+            final int cyclesPerHart = totalCycles / harts.size();
+            final int remainder = totalCycles % harts.size();
+            final int firstHart = Math.floorMod(nextHartRemainder, harts.size());
+            for (int index = 0; index < harts.size(); index++) {
+                final int hartId = (firstHart + index) % harts.size();
+                harts.get(hartId).step(cyclesPerHart + (index < remainder ? 1 : 0));
+            }
+            if (remainder > 0) {
+                nextHartRemainder = (firstHart + remainder) % harts.size();
+            }
+
+            final int peripheralCycles = cyclesPerHart + (remainder > 0 ? 1 : 0);
+            if (peripheralCycles > 0) {
+                for (final Steppable device : steppableDevices) {
+                    if (!(device instanceof R5CPU)) {
+                        device.step(peripheralCycles);
+                    }
+                }
+            }
+        } catch (final R5SystemResetException e) {
+            reset();
+            isRestarting = true;
+        } catch (final R5SystemPowerOffException e) {
+            reset();
+            isRunning = false;
+        }
+    }
+
     @Override
     public void reset() {
-        cpu.reset();
+        nextHartRemainder = 0;
+        for (final R5CPU currentCpu : getCpus()) {
+            currentCpu.reset();
+        }
 
         for (final MemoryMappedDevice device : devices) {
             if (device instanceof Resettable) {
@@ -347,30 +472,39 @@ public final class R5Board implements Board {
                 .addProp(DevicePropertyNames.COMPATIBLE, "riscv-sedna", "riscv-virtio")
                 .addProp(DevicePropertyNames.MODEL, "riscv-virtio,sedna");
 
-        root.putChild(DeviceNames.CPUS, cpus -> cpus
-                .addProp(DevicePropertyNames.NUM_ADDRESS_CELLS, 1)
-                .addProp(DevicePropertyNames.NUM_SIZE_CELLS, 0)
-                .addProp(DevicePropertyNames.TIMEBASE_FREQUENCY, rtc.getFrequency())
+        final List<R5CPU> guestCpus = getCpus();
+        root.putChild(DeviceNames.CPUS, cpusNode -> {
+            cpusNode
+                    .addProp(DevicePropertyNames.NUM_ADDRESS_CELLS, 1)
+                    .addProp(DevicePropertyNames.NUM_SIZE_CELLS, 0)
+                    .addProp(DevicePropertyNames.TIMEBASE_FREQUENCY, rtc.getFrequency());
 
-                .putChild("cpu-map", cpuMap -> cpuMap
-                        .putChild("cluster0", cluster -> cluster
-                                .addProp("core0", root.getPHandle(cpu))))
+            cpusNode.putChild("cpu-map", cpuMap -> cpuMap.putChild("cluster0", cluster -> {
+                for (int hartId = 0; hartId < guestCpus.size(); hartId++) {
+                    final int currentHartId = hartId;
+                    cluster.putChild("core" + hartId,
+                            core -> core.addProp("cpu", root.getPHandle(guestCpus.get(currentHartId))));
+                }
+            }));
 
-                .putChild(DeviceNames.CPU, 0, cpuNode -> cpuNode
+            for (int hartId = 0; hartId < guestCpus.size(); hartId++) {
+                final int currentHartId = hartId;
+                final R5CPU currentCpu = guestCpus.get(hartId);
+                cpusNode.putChild(DeviceNames.CPU, (long) hartId, cpuNode -> cpuNode
                         .addProp(DevicePropertyNames.DEVICE_TYPE, DeviceNames.CPU)
-                        .addProp(DevicePropertyNames.REG, 0)
+                        .addProp(DevicePropertyNames.REG, currentHartId)
                         .addProp(DevicePropertyNames.STATUS, "okay")
                         .addProp(DevicePropertyNames.COMPATIBLE, "riscv")
-                        .addProp("riscv,isa", getISAString(cpu))
-
+                        .addProp("riscv,isa", getISAString(currentCpu))
                         .addProp(DevicePropertyNames.MMU_TYPE, "riscv,sv48")
-                        .addProp(DevicePropertyNames.CLOCK_FREQUENCY, cpu.getFrequency())
-
+                        .addProp(DevicePropertyNames.CLOCK_FREQUENCY, currentCpu.getFrequency())
                         .putChild(DeviceNames.INTERRUPT_CONTROLLER, ic -> ic
                                 .addProp(DevicePropertyNames.NUM_INTERRUPT_CELLS, 1)
                                 .addProp(DevicePropertyNames.INTERRUPT_CONTROLLER)
                                 .addProp(DevicePropertyNames.COMPATIBLE, "riscv,cpu-intc")
-                                .addProp(DevicePropertyNames.PHANDLE, ic.getPHandle(cpu)))));
+                                .addProp(DevicePropertyNames.PHANDLE, ic.getPHandle(currentCpu))));
+            }
+        });
 
         root.putChild("soc", soc -> soc
                 .addProp(DevicePropertyNames.NUM_ADDRESS_CELLS, 2)

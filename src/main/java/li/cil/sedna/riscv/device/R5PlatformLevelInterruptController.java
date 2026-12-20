@@ -12,11 +12,8 @@ import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Implementation of a PLIC with 31 sources supporting a single hart. It provides external
- * interrupts for M and S levels.
- * <p>
- * See: https://github.com/riscv/riscv-plic-spec/blob/master/riscv-plic.adoc
- * See: https://github.com/riscv/opensbi/blob/master/lib/utils/irqchip/plic.c
+ * PLIC with 31 interrupt sources and one M/S context pair per hart.
+ * Contexts are laid out in hart order: machine then supervisor.
  */
 @Serialized
 public class R5PlatformLevelInterruptController implements MemoryMappedDevice, InterruptController, InterruptSource {
@@ -30,41 +27,83 @@ public class R5PlatformLevelInterruptController implements MemoryMappedDevice, I
     private static final int PLIC_CONTEXT_STRIDE = 0x1000;
     private static final int PLIC_LENGTH = 0x04000000;
 
-    private static final int PLIC_SOURCE_COUNT = INTERRUPT_COUNT + 1; // Includes always off zero!
-    private static final int PLIC_SOURCE_MASK = INTERRUPT_COUNT; // Only works if interrupt count is 2^n - 1.
-    private static final int PLIC_CONTEXT_COUNT = 2; // MEIP and SEIP for one hart.
-    private static final int PLIC_MAX_PRIORITY = 7; // Number of priority level supported. Must have all bits set.
+    private static final int PLIC_SOURCE_COUNT = INTERRUPT_COUNT + 1;
+    private static final int PLIC_SOURCE_MASK = INTERRUPT_COUNT;
+    private static final int PLIC_CONTEXTS_PER_HART = 2;
+    private static final int PLIC_MAX_PRIORITY = 7;
 
-    private final transient Interrupt meip = new Interrupt(R5.MEIP_SHIFT);
-    private final transient Interrupt seip = new Interrupt(R5.SEIP_SHIFT);
-    private final transient Interrupt[] interruptByContext = {meip, seip};
-
-    private final int sourceWords; // Size of blocks holding flags for sources in words.
+    private final int hartCount;
+    private final int contextCount;
+    private final int sourceWords;
+    private final transient Interrupt[] interruptByContext;
+    private final transient InterruptController[] hartControllers;
     private final int[] priorityBySource;
     private final int[] thresholdByContext;
     private final AtomicInteger[] pending;
     private final AtomicInteger[] claimed;
-    private final int[] enabled; // Contiguous words for all sources and all contexts (c0:s0...c0:sN,...,cM:s0...cM:N)
+    private final int[] enabled;
 
     public R5PlatformLevelInterruptController() {
-        sourceWords = (PLIC_SOURCE_COUNT + R5PlatformLevelInterruptController.INTERRUPT_COUNT) >>> 5;
-        priorityBySource = new int[PLIC_SOURCE_COUNT];
-        thresholdByContext = new int[PLIC_CONTEXT_COUNT];
-        pending = new AtomicInteger[sourceWords];
-        for (int i = 0; i < sourceWords; i++) {
-            pending[i] = new AtomicInteger(0);
-        }
-        claimed = new AtomicInteger[sourceWords];
-        for (int i = 0; i < sourceWords; i++) {
-            claimed[i] = new AtomicInteger(0);
-        }
-        enabled = new int[sourceWords * PLIC_CONTEXT_COUNT];
+        this(1);
     }
 
-    public void setHart(final InterruptController interruptController) {
-        for (final Interrupt interrupt : interruptByContext) {
-            interrupt.controller = interruptController;
+    public R5PlatformLevelInterruptController(final int hartCount) {
+        if (hartCount < 1 || hartCount > 64) {
+            throw new IllegalArgumentException("PLIC hart count must be between 1 and 64.");
         }
+        this.hartCount = hartCount;
+        contextCount = Math.multiplyExact(hartCount, PLIC_CONTEXTS_PER_HART);
+        sourceWords = (PLIC_SOURCE_COUNT + INTERRUPT_COUNT) >>> 5;
+        interruptByContext = new Interrupt[contextCount];
+        hartControllers = new InterruptController[hartCount];
+        for (int hart = 0; hart < hartCount; hart++) {
+            interruptByContext[contextIndex(hart, 0)] = new Interrupt(R5.MEIP_SHIFT);
+            interruptByContext[contextIndex(hart, 1)] = new Interrupt(R5.SEIP_SHIFT);
+        }
+
+        priorityBySource = new int[PLIC_SOURCE_COUNT];
+        thresholdByContext = new int[contextCount];
+        pending = new AtomicInteger[sourceWords];
+        claimed = new AtomicInteger[sourceWords];
+        for (int i = 0; i < sourceWords; i++) {
+            pending[i] = new AtomicInteger(0);
+            claimed[i] = new AtomicInteger(0);
+        }
+        enabled = new int[Math.multiplyExact(sourceWords, contextCount)];
+    }
+
+    private static int contextIndex(final int hartId, final int privilegeContext) {
+        return hartId * PLIC_CONTEXTS_PER_HART + privilegeContext;
+    }
+
+    /** Backwards-compatible hart-zero wiring. */
+    public void setHart(final InterruptController interruptController) {
+        setHart(0, interruptController);
+    }
+
+    public void setHart(final int hartId, final InterruptController interruptController) {
+        if (hartId < 0 || hartId >= hartCount) {
+            throw new IllegalArgumentException("PLIC hart ID is outside the configured range.");
+        }
+        if (interruptController == null) {
+            throw new NullPointerException("interruptController");
+        }
+        hartControllers[hartId] = interruptController;
+        for (int privilegeContext = 0; privilegeContext < PLIC_CONTEXTS_PER_HART; privilegeContext++) {
+            interruptByContext[contextIndex(hartId, privilegeContext)].controller = interruptController;
+        }
+        updateInterrupts();
+    }
+
+    public int getHartCount() {
+        return hartCount;
+    }
+
+    public InterruptController getHartInterruptController(final int hartId) {
+        if (hartId < 0 || hartId >= hartCount) {
+            throw new IllegalArgumentException("PLIC hart ID is outside the configured range.");
+        }
+        return hartControllers[hartId];
     }
 
     @Override
@@ -74,7 +113,7 @@ public class R5PlatformLevelInterruptController implements MemoryMappedDevice, I
 
     @Override
     public int getSupportedSizes() {
-        return (1 << Sizes.SIZE_32_LOG2);
+        return 1 << Sizes.SIZE_32_LOG2;
     }
 
     public long load(final int offset, final int sizeLog2) {
@@ -83,55 +122,27 @@ public class R5PlatformLevelInterruptController implements MemoryMappedDevice, I
         }
 
         if (offset >= PLIC_PRIORITY_BASE && offset < PLIC_PRIORITY_BASE + (PLIC_SOURCE_COUNT << 2)) {
-            // base + 0x000004: Interrupt source 1 priority
-            // base + 0x000008: Interrupt source 2 priority
-            // ...
-            // base + 0x000FFC: Interrupt source 1023 priority
-
-            final int source = ((offset - PLIC_PRIORITY_BASE) >> 2) + 1; // Plus one because we skip zero.
+            final int source = ((offset - PLIC_PRIORITY_BASE) >> 2) + 1;
             return priorityBySource[source];
-        } else if (offset >= PLIC_PENDING_BASE && offset < PLIC_PENDING_BASE + sourceWords) {
-            // base + 0x001000: Interrupt Pending bit 0-31
-            // base + 0x00107C: Interrupt Pending bit 992-1023
-            // ...
-
+        } else if (offset >= PLIC_PENDING_BASE && offset < PLIC_PENDING_BASE + (sourceWords << 2)) {
             final int word = (offset - PLIC_PENDING_BASE) >> 2;
             return pending[word].get();
-        } else if (offset >= PLIC_ENABLE_BASE && offset < PLIC_ENABLE_BASE + PLIC_CONTEXT_COUNT * PLIC_ENABLE_STRIDE) {
-            // base + 0x002000: Enable bits for sources 0-31 on context 0
-            // base + 0x002004: Enable bits for sources 32-63 on context 0
-            // ...
-            // base + 0x00207F: Enable bits for sources 992-1023 on context 0
-            // base + 0x002080: Enable bits for sources 0-31 on context 1
-            // base + 0x002084: Enable bits for sources 32-63 on context 1
-            // ...
-
+        } else if (offset >= PLIC_ENABLE_BASE
+                && offset < PLIC_ENABLE_BASE + contextCount * PLIC_ENABLE_STRIDE) {
             final int context = (offset - PLIC_ENABLE_BASE) / PLIC_ENABLE_STRIDE;
-            final int contextOffset = offset & (PLIC_ENABLE_STRIDE - 1);
-            final int word = contextOffset >>> 2;
-            if (word < sourceWords) {
-                return enabled[context * sourceWords + word];
-            }
-
-            return 0;
-        } else if (offset >= PLIC_CONTEXT_BASE && offset < PLIC_CONTEXT_BASE + PLIC_CONTEXT_COUNT * PLIC_CONTEXT_STRIDE) {
-            // base + 0x200000: Priority threshold for context 0
-            // base + 0x200004: Claim/complete for context 0
-            // base + 0x200008: Reserved
-            // ...
-
+            final int word = (offset & (PLIC_ENABLE_STRIDE - 1)) >>> 2;
+            return word < sourceWords ? enabled[context * sourceWords + word] : 0;
+        } else if (offset >= PLIC_CONTEXT_BASE
+                && offset < PLIC_CONTEXT_BASE + contextCount * PLIC_CONTEXT_STRIDE) {
             final int context = (offset - PLIC_CONTEXT_BASE) / PLIC_CONTEXT_STRIDE;
             final int contextOffset = offset & (PLIC_CONTEXT_STRIDE - 1);
-
-            if (contextOffset == 0) { // Priority threshold.
+            if (contextOffset == 0) {
                 return thresholdByContext[context];
-            } else if (contextOffset == 4) { // Claim.
+            } else if (contextOffset == 4) {
                 final int value = claim(context);
                 updateInterrupts();
                 return value;
             }
-
-            return 0;
         }
 
         return 0;
@@ -144,58 +155,38 @@ public class R5PlatformLevelInterruptController implements MemoryMappedDevice, I
         }
 
         final int intValue = (int) value;
-
         if (offset >= PLIC_PRIORITY_BASE && offset < PLIC_PRIORITY_BASE + (PLIC_SOURCE_COUNT << 2)) {
-            // base + 0x000004: Interrupt source 1 priority
-            // base + 0x000008: Interrupt source 2 priority
-            // ...
-            // base + 0x000FFC: Interrupt source 1023 priority
-
-            final int source = ((offset - PLIC_PRIORITY_BASE) >> 2) + 1; // Plus one because we skip zero.
+            final int source = ((offset - PLIC_PRIORITY_BASE) >> 2) + 1;
             priorityBySource[source] = intValue & PLIC_MAX_PRIORITY;
             updateInterrupts();
-        } else if (offset >= PLIC_ENABLE_BASE && offset < PLIC_ENABLE_BASE + PLIC_CONTEXT_COUNT * PLIC_ENABLE_STRIDE) {
-            // base + 0x002000: Enable bits for sources 0-31 on context 0
-            // base + 0x002004: Enable bits for sources 32-63 on context 0
-            // ...
-            // base + 0x00207F: Enable bits for sources 992-1023 on context 0
-            // base + 0x002080: Enable bits for sources 0-31 on context 1
-            // base + 0x002084: Enable bits for sources 32-63 on context 1
-            // ...
-
+        } else if (offset >= PLIC_ENABLE_BASE
+                && offset < PLIC_ENABLE_BASE + contextCount * PLIC_ENABLE_STRIDE) {
             final int context = (offset - PLIC_ENABLE_BASE) / PLIC_ENABLE_STRIDE;
-            final int contextOffset = offset & (PLIC_ENABLE_STRIDE - 1);
-            final int word = contextOffset >>> 2;
+            final int word = (offset & (PLIC_ENABLE_STRIDE - 1)) >>> 2;
             if (word < sourceWords) {
                 enabled[context * sourceWords + word] = intValue;
+                updateInterrupts();
             }
-        } else if (offset >= PLIC_CONTEXT_BASE && offset < PLIC_CONTEXT_BASE + PLIC_CONTEXT_COUNT * PLIC_CONTEXT_STRIDE) {
-            // base + 0x200000: Priority threshold for context 0
-            // base + 0x200004: Claim/complete for context 0
-            // base + 0x200008: Reserved
-            // ...
-
+        } else if (offset >= PLIC_CONTEXT_BASE
+                && offset < PLIC_CONTEXT_BASE + contextCount * PLIC_CONTEXT_STRIDE) {
             final int context = (offset - PLIC_CONTEXT_BASE) / PLIC_CONTEXT_STRIDE;
             final int contextOffset = offset & (PLIC_CONTEXT_STRIDE - 1);
-
-            if (contextOffset == 0) { // Priority threshold.
+            if (contextOffset == 0) {
                 if (Integer.compareUnsigned(intValue, PLIC_MAX_PRIORITY) <= 0) {
                     thresholdByContext[context] = intValue;
                     updateInterrupts();
                 }
-            } else if (contextOffset == 4) { // Complete.
-                if (Integer.compareUnsigned(intValue, PLIC_SOURCE_COUNT) < 0) {
-                    setClaimed(intValue, false);
-                    updateInterrupts();
-                }
+            } else if (contextOffset == 4 && Integer.compareUnsigned(intValue, PLIC_SOURCE_COUNT) < 0) {
+                setClaimed(intValue, false);
+                updateInterrupts();
             }
         }
     }
 
     @Override
-    public void raiseInterrupts(int mask) {
-        for (int i = 0; mask != 0; i++, mask = mask >>> 1) {
-            if ((mask & 0b1) != 0) {
+    public void raiseInterrupts(final int mask) {
+        for (int i = 0, remaining = mask; remaining != 0; i++, remaining >>>= 1) {
+            if ((remaining & 1) != 0) {
                 setPending(i, true);
             }
         }
@@ -203,9 +194,9 @@ public class R5PlatformLevelInterruptController implements MemoryMappedDevice, I
     }
 
     @Override
-    public void lowerInterrupts(int mask) {
-        for (int i = 0; mask != 0; i++, mask = mask >>> 1) {
-            if ((mask & 0b1) != 0) {
+    public void lowerInterrupts(final int mask) {
+        for (int i = 0, remaining = mask; remaining != 0; i++, remaining >>>= 1) {
+            if ((remaining & 1) != 0) {
                 setPending(i, false);
             }
         }
@@ -232,13 +223,11 @@ public class R5PlatformLevelInterruptController implements MemoryMappedDevice, I
             for (int j = 0; j < 32; j++) {
                 final int source = (i * 32) + j;
                 final int priority = priorityBySource[source];
-                final boolean enabled = (unclaimed & (1 << j)) != 0;
-                if (enabled && priority > thresholdByContext[context]) {
+                if ((unclaimed & (1 << j)) != 0 && priority > thresholdByContext[context]) {
                     return true;
                 }
             }
         }
-
         return false;
     }
 
@@ -246,16 +235,15 @@ public class R5PlatformLevelInterruptController implements MemoryMappedDevice, I
         final int word = source >>> 5;
         final int mask = 1 << (source & PLIC_SOURCE_MASK);
         if (value) {
-            pending[word].updateAndGet(operand -> operand |= mask);
+            pending[word].updateAndGet(operand -> operand | mask);
         } else {
-            pending[word].updateAndGet(operand -> operand &= ~mask);
+            pending[word].updateAndGet(operand -> operand & ~mask);
         }
     }
 
     private int claim(final int context) {
         int maxSource = 0;
         int maxPriority = thresholdByContext[context];
-
         for (int i = 0; i < sourceWords; i++) {
             final int unclaimed = (pending[i].get() & ~claimed[i].get()) & enabled[context * sourceWords + i];
             if (unclaimed == 0) {
@@ -265,8 +253,7 @@ public class R5PlatformLevelInterruptController implements MemoryMappedDevice, I
             for (int j = 0; j < 32; j++) {
                 final int source = (i * 32) + j;
                 final int priority = priorityBySource[source];
-                final boolean enabled = (unclaimed & (1 << j)) != 0;
-                if (enabled && priority > maxPriority) {
+                if ((unclaimed & (1 << j)) != 0 && priority > maxPriority) {
                     maxSource = source;
                     maxPriority = priority;
                 }
@@ -277,7 +264,6 @@ public class R5PlatformLevelInterruptController implements MemoryMappedDevice, I
             setPending(maxSource, false);
             setClaimed(maxSource, true);
         }
-
         return maxSource;
     }
 
@@ -285,18 +271,22 @@ public class R5PlatformLevelInterruptController implements MemoryMappedDevice, I
         final int word = source >>> 5;
         final int mask = 1 << (source & PLIC_SOURCE_MASK);
         if (value) {
-            claimed[word].updateAndGet(operand -> operand |= mask);
+            claimed[word].updateAndGet(operand -> operand | mask);
         } else {
-            claimed[word].updateAndGet(operand -> operand &= ~mask);
+            claimed[word].updateAndGet(operand -> operand & ~mask);
         }
     }
 
     private void updateInterrupts() {
-        for (int context = 0; context < PLIC_CONTEXT_COUNT; context++) {
+        for (int context = 0; context < contextCount; context++) {
+            final Interrupt interrupt = interruptByContext[context];
+            if (interrupt == null) {
+                continue;
+            }
             if (hasPending(context)) {
-                interruptByContext[context].raiseInterrupt();
+                interrupt.raiseInterrupt();
             } else {
-                interruptByContext[context].lowerInterrupt();
+                interrupt.lowerInterrupt();
             }
         }
     }

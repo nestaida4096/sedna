@@ -13,4 +13,19 @@ import li.cil.sedna.api.memory.MemoryMap;
 @FunctionalInterface
 public interface R5CPUFactory {
     R5CPU create(MemoryMap physicalMemory);
+
+    /**
+     * Creates a CPU for a specific hart. Existing single-hart factories remain source-compatible.
+     * Sedna CPU implementations receive the architectural hart ID before the board is published.
+     */
+    default R5CPU create(final MemoryMap physicalMemory, final int hartId) {
+        if (hartId < 0) {
+            throw new IllegalArgumentException("Hart ID must not be negative.");
+        }
+        final R5CPU cpu = create(physicalMemory);
+        if (cpu instanceof R5CPUBase base) {
+            base.setHartId(hartId);
+        }
+        return cpu;
+    }
 }
