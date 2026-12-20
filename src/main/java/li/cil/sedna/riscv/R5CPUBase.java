@@ -387,8 +387,9 @@ public abstract class R5CPUBase implements R5CPU {
 
     /**
      * Whether the current architectural state can be represented by the native physical-RAM
-     * execution engine. M-mode with MPRV clear uses physical addresses for fetch and data access;
-     * S/U mode is deliberately left to the interpreter until native Sv39 translation exists.
+     * execution engine. M-mode with MPRV clear and S-mode with SATP.MODE=Bare use physical
+     * addresses for fetch and data access. U-mode and translated S-mode remain on the interpreter
+     * until native virtual-memory translation and permission checks exist.
      */
     protected final boolean isNativePhysicalExecutionAllowed() {
         if (xlen != R5.XLEN_64 || (mstatus & R5.STATUS_MPRV_MASK) != 0) {
