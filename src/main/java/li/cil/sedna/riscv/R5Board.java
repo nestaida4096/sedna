@@ -52,6 +52,8 @@ public final class R5Board implements Board {
     @Serialized
     private final R5CPU cpu;
     @Serialized
+    private final List<R5CPU> additionalCpus = new ArrayList<>();
+    @Serialized
     private final R5CoreLocalInterrupter clint;
     @Serialized
     private final R5PlatformLevelInterruptController plic;
@@ -74,32 +76,69 @@ public final class R5Board implements Board {
      * to the CLINT and PLIC exactly like the default Sedna CPU.</p>
      */
     public R5Board(final R5CPUFactory cpuFactory) {
+        this(cpuFactory, 1);
+    }
+
+    /**
+     * Creates a time-sliced multi-hart board. Harts share physical memory and are
+     * stepped sequentially, preserving instruction-boundary atomicity.
+     * Native execution engines remain restricted to single-hart boards.
+     */
+    public R5Board(final R5CPUFactory cpuFactory, final int hartCount) {
         if (cpuFactory == null) {
             throw new NullPointerException("cpuFactory");
         }
+        if (hartCount < 1 || hartCount > 64) {
+            throw new IllegalArgumentException("Hart count must be between 1 and 64.");
+        }
 
         memoryMap = new SimpleMemoryMap();
-        cpu = cpuFactory.create(memoryMap);
-        if (cpu == null) {
-            throw new IllegalArgumentException("CPU factory returned null");
+        final List<R5CPU> createdCpus = new ArrayList<>(hartCount);
+        for (int hartId = 0; hartId < hartCount; hartId++) {
+            final R5CPU createdCpu = cpuFactory.create(memoryMap, hartId);
+            if (createdCpu == null) {
+                throw new IllegalArgumentException("CPU factory returned null for hart " + hartId);
+            }
+            if (hartCount > 1 && (!(createdCpu instanceof R5CPUBase)
+                    || createdCpu instanceof R5CPUWithNativeExecution)) {
+                throw new IllegalArgumentException(
+                        "Multi-hart boards require Sedna interpreter CPUs; native DBT is single-hart only.");
+            }
+            createdCpus.add(createdCpu);
+        }
+
+        cpu = createdCpus.get(0);
+        additionalCpus.addAll(createdCpus.subList(1, createdCpus.size()));
+        for (R5CPU currentCpu : createdCpus) {
+            if (currentCpu instanceof R5CPUBase base) {
+                base.setSharedStoreObserver(() -> invalidateOtherHartReservations(currentCpu));
+            }
         }
         rtc = cpu;
 
         flash = new FlashMemoryDevice(FLASH_SIZE);
         clint = new R5CoreLocalInterrupter(rtc);
-        plic = new R5PlatformLevelInterruptController();
+        plic = new R5PlatformLevelInterruptController(hartCount);
+        steppableDevices.addAll(createdCpus);
 
-        steppableDevices.add(cpu);
+        for (int hartId = 0; hartId < createdCpus.size(); hartId++) {
+            final R5CPU currentCpu = createdCpus.get(hartId);
+            clint.putHart(hartId, currentCpu);
+            plic.setHart(hartId, currentCpu);
+        }
 
-        // Wire up interrupts.
-        clint.putHart(0, cpu);
-        plic.setHart(cpu);
-
-        // Map devices to memory.
         addDevice(SYSCON_ADDRESS, new R5SystemController());
         addDevice(CLINT_ADDRESS, clint);
         addDevice(PLIC_ADDRESS, plic);
         addDevice(FLASH_ADDRESS, flash);
+    }
+
+    private void invalidateOtherHartReservations(final R5CPU writer) {
+        for (final R5CPU currentCpu : getCpus()) {
+            if (currentCpu != writer) {
+                currentCpu.invalidateReservation();
+            }
+        }
     }
 
     public boolean isRunning() {
