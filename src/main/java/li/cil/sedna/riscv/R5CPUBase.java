@@ -2633,8 +2633,9 @@ public abstract class R5CPUBase implements R5CPU {
     protected void lr_w(@Field("rd") final int rd,
                         @Field("rs1") final int rs1) throws R5MemoryAccessException {
         final long address = x[rs1];
+        final long physicalAddress = getPhysicalAddress(address, MemoryAccessType.LOAD, false);
         final int result = load32(address);
-        reservation_set = address;
+        reservation_set = physicalAddress;
 
         if (rd != 0) {
             x[rd] = result;
@@ -2647,7 +2648,8 @@ public abstract class R5CPUBase implements R5CPU {
                         @Field("rs2") final int rs2) throws R5MemoryAccessException {
         final int result;
         final long address = x[rs1];
-        if (address == reservation_set) {
+        final long physicalAddress = getPhysicalAddress(address, MemoryAccessType.STORE, false);
+        if (physicalAddress == reservation_set) {
             store32(address, (int) x[rs2]);
             result = 0;
         } else {
@@ -2804,8 +2806,9 @@ public abstract class R5CPUBase implements R5CPU {
     protected void lr_d(@Field("rd") final int rd,
                         @Field("rs1") final int rs1) throws R5MemoryAccessException {
         final long address = x[rs1];
+        final long physicalAddress = getPhysicalAddress(address, MemoryAccessType.LOAD, false);
         final long result = load64(address);
-        reservation_set = address;
+        reservation_set = physicalAddress;
 
         if (rd != 0) {
             x[rd] = result;
@@ -2818,7 +2821,8 @@ public abstract class R5CPUBase implements R5CPU {
                         @Field("rs2") final int rs2) throws R5MemoryAccessException {
         final int result;
         final long address = x[rs1];
-        if (address == reservation_set) {
+        final long physicalAddress = getPhysicalAddress(address, MemoryAccessType.STORE, false);
+        if (physicalAddress == reservation_set) {
             store64(address, x[rs2]);
             result = 0;
         } else {
