@@ -113,7 +113,8 @@ public final class R5Board implements Board {
         additionalCpus.addAll(createdCpus.subList(1, createdCpus.size()));
         for (R5CPU currentCpu : createdCpus) {
             if (currentCpu instanceof R5CPUBase base) {
-                base.setSharedStoreObserver(() -> invalidateOtherHartReservations(currentCpu));
+                base.setSharedStoreObserver((address, size) ->
+                        invalidateOtherHartReservations(currentCpu, address, size));
             }
         }
         rtc = cpu;
@@ -135,10 +136,15 @@ public final class R5Board implements Board {
         addDevice(FLASH_ADDRESS, flash);
     }
 
-    private void invalidateOtherHartReservations(final R5CPU writer) {
+    private void invalidateOtherHartReservations(
+            final R5CPU writer, final long physicalAddress, final int size) {
         for (final R5CPU currentCpu : getCpus()) {
             if (currentCpu != writer) {
-                currentCpu.invalidateReservation();
+                if (currentCpu instanceof R5CPUBase base) {
+                    base.invalidateReservation(physicalAddress, size);
+                } else {
+                    currentCpu.invalidateReservation();
+                }
             }
         }
     }
