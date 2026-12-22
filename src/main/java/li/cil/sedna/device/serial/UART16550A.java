@@ -203,31 +203,59 @@ public final class UART16550A implements Resettable, Steppable, MemoryMappedDevi
     @Override
     public boolean canPutByte() {
         synchronized (lock) {
-            return receiveFifo.size() < FIFO_QUEUE_CAPACITY;
+            return canPutByteLocked();
         }
+    }
+
+    private boolean canPutByteLocked() {
+        return receiveFifo.size() < FIFO_QUEUE_CAPACITY;
     }
 
     @Override
     public void putByte(final byte value) {
         synchronized (lock) {
-            if ((fcr & UART_FCR_FE) != 0) {
-                if (receiveFifo.size() < FIFO_QUEUE_CAPACITY) {
-                    receiveFifo.enqueue(value);
-                } else {
-                    lsr |= UART_LSR_OE;
-                }
-            } else {
-                if ((lsr & UART_LSR_DR) != 0) {
-                    lsr |= UART_LSR_OE;
-                }
-                rbr = value;
-            }
-
-            lsr |= UART_LSR_DR;
-
-            timeoutInterruptPending = true; // Not correct, but good enough.
-            interruptUpdatePending = true;
+            putByteLocked(value);
         }
+    }
+
+    /**
+     * Queues serial input as one device-lock operation and returns the number
+     * of bytes accepted. This lets the host feed UART input without taking the
+     * VM execution monitor while preserving FIFO capacity checks.
+     */
+    public int putBytes(final byte[] values) {
+        java.util.Objects.requireNonNull(values, "values");
+        synchronized (lock) {
+            int accepted = 0;
+            for (byte value : values) {
+                if (!canPutByteLocked()) {
+                    break;
+                }
+                putByteLocked(value);
+                accepted++;
+            }
+            return accepted;
+        }
+    }
+
+    private void putByteLocked(final byte value) {
+        if ((fcr & UART_FCR_FE) != 0) {
+            if (receiveFifo.size() < FIFO_QUEUE_CAPACITY) {
+                receiveFifo.enqueue(value);
+            } else {
+                lsr |= UART_LSR_OE;
+            }
+        } else {
+            if ((lsr & UART_LSR_DR) != 0) {
+                lsr |= UART_LSR_OE;
+            }
+            rbr = value;
+        }
+
+        lsr |= UART_LSR_DR;
+
+        timeoutInterruptPending = true; // Not correct, but good enough.
+        interruptUpdatePending = true;
     }
 
     public void putBreak() {
