@@ -148,27 +148,55 @@ public final class UART16550A implements Resettable, Steppable, MemoryMappedDevi
     @Override
     public int read() {
         synchronized (lock) {
-            if ((lsr & UART_LSR_TEMT) != 0) {
-                return -1;
-            }
+            return readLocked();
+        }
+    }
 
-            final byte value;
-            if ((fcr & UART_FCR_FE) != 0) {
-                value = transmitFifo.dequeueByte();
-                if (transmitFifo.isEmpty()) {
-                    lsr |= UART_LSR_THRE | UART_LSR_TEMT;
-                }
-            } else {
-                value = thr;
+    /**
+     * Reads one transmitted byte while separating UART device-lock wait from
+     * the protected register/FIFO operation. Intended for opt-in diagnostics.
+     */
+    public TimedRead readTimed() {
+        long waitStarted = System.nanoTime();
+        synchronized (lock) {
+            long acquiredAt = System.nanoTime();
+            int value = readLocked();
+            long completedAt = System.nanoTime();
+            return new TimedRead(value,
+                    Math.max(0L, acquiredAt - waitStarted),
+                    Math.max(0L, completedAt - acquiredAt));
+        }
+    }
+
+    private int readLocked() {
+        if ((lsr & UART_LSR_TEMT) != 0) {
+            return -1;
+        }
+
+        final byte value;
+        if ((fcr & UART_FCR_FE) != 0) {
+            value = transmitFifo.dequeueByte();
+            if (transmitFifo.isEmpty()) {
                 lsr |= UART_LSR_THRE | UART_LSR_TEMT;
             }
+        } else {
+            value = thr;
+            lsr |= UART_LSR_THRE | UART_LSR_TEMT;
+        }
 
-            if ((lsr & UART_LSR_THRE) != 0 && !transmitInterruptPending) {
-                transmitInterruptPending = true;
-                interruptUpdatePending = true;
+        if ((lsr & UART_LSR_THRE) != 0 && !transmitInterruptPending) {
+            transmitInterruptPending = true;
+            interruptUpdatePending = true;
+        }
+
+        return value;
+    }
+
+    public record TimedRead(int value, long lockWaitNanos, long readNanos) {
+        public TimedRead {
+            if (lockWaitNanos < 0L || readNanos < 0L) {
+                throw new IllegalArgumentException("UART read timings must not be negative.");
             }
-
-            return value;
         }
     }
 
