@@ -275,9 +275,11 @@ public final class R5BoardMultiHartTests {
             resetHarts(board, RAM_BASE);
             board.setRunning(true);
 
-            // addi x3, x0, 1; sw x2, 0(x1) (SYSCON_RESET).
+            // addi x3, x0, 1; jal x0, +4; sw x2, 0(x1) (SYSCON_RESET).
+            // The JAL ends the interpreter trace, keeping the reset store for the next step.
             board.getMemoryMap().store(RAM_BASE, 0x00100193, Sizes.SIZE_32_LOG2);
-            board.getMemoryMap().store(RAM_BASE + 4, 0x0020A023, Sizes.SIZE_32_LOG2);
+            board.getMemoryMap().store(RAM_BASE + 4, 0x0040006F, Sizes.SIZE_32_LOG2);
+            board.getMemoryMap().store(RAM_BASE + 8, 0x0020A023, Sizes.SIZE_32_LOG2);
             final R5CPU cpu = board.getCpu();
             cpu.getDebugInterface().getGeneralRegisters()[1] = 0x01000000L;
             cpu.getDebugInterface().getGeneralRegisters()[2] = 0x1000L;
@@ -285,10 +287,14 @@ public final class R5BoardMultiHartTests {
 
             board.stepHarts(1);
             final long retiredBeforeReset = board.getTotalInstructionsRetired();
-            assertTrue(retiredBeforeReset > 0L);
+            assertEquals(2L, retiredBeforeReset,
+                    "the first step should retire addi and the trace-ending JAL");
             assertEquals(0L, board.getGuestSystemResetCount());
 
-            board.stepHarts(1);
+            // The interpreter trace overshoots the one-cycle quota by one cycle for
+            // the two-instruction trace, so this budget first pays that debt then
+            // executes exactly the reset store at RAM_BASE + 8.
+            board.stepHarts(2);
 
             assertTrue(board.isRestarting(), "guest SYSCON_RESET must restart the board");
             assertEquals(1L, board.getGuestSystemResetCount());
