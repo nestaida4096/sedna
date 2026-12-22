@@ -285,16 +285,17 @@ public final class R5BoardMultiHartTests {
             cpu.getDebugInterface().getGeneralRegisters()[2] = 0x1000L;
             cpu.getDebugInterface().setProgramCounter(RAM_BASE);
 
-            board.stepHarts(1);
+            // DebugInterface.step() executes exactly one guest instruction. Use it
+            // for the straight-line addi and trace-ending JAL, then let the board
+            // scheduler execute the SYSCON store through its normal reset catch path.
+            cpu.getDebugInterface().step();
+            cpu.getDebugInterface().step();
             final long retiredBeforeReset = board.getTotalInstructionsRetired();
-            assertEquals(2L, retiredBeforeReset,
-                    "the first step should retire addi and the trace-ending JAL");
+            assertEquals(2L, retiredBeforeReset);
             assertEquals(0L, board.getGuestSystemResetCount());
+            assertEquals(RAM_BASE + 8, cpu.getDebugInterface().getProgramCounter());
 
-            // The interpreter trace overshoots the one-cycle quota by one cycle for
-            // the two-instruction trace, so this budget first pays that debt then
-            // executes exactly the reset store at RAM_BASE + 8.
-            board.stepHarts(2);
+            board.stepHarts(1);
 
             assertTrue(board.isRestarting(), "guest SYSCON_RESET must restart the board");
             assertEquals(1L, board.getGuestSystemResetCount());
