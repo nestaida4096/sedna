@@ -174,7 +174,9 @@ public final class UART16550A implements Resettable, Steppable, MemoryMappedDevi
 
     @Override
     public boolean canPutByte() {
-        return receiveFifo.size() < FIFO_QUEUE_CAPACITY;
+        synchronized (lock) {
+            return receiveFifo.size() < FIFO_QUEUE_CAPACITY;
+        }
     }
 
     @Override
@@ -211,27 +213,29 @@ public final class UART16550A implements Resettable, Steppable, MemoryMappedDevi
 
     @Override
     public void reset() {
-        rbr = 0;
-        thr = 0;
-        ier = 0;
-        iir = (byte) UART_IIR_NO_INTERRUPT;
-        fcr = 0;
-        lcr = 0;
-        mcr = (byte) UART_MCR_AO2;
-        lsr = (byte) (UART_LSR_THRE | UART_LSR_TEMT);
-        msr = (byte) (UART_MSR_CTS | UART_MSR_DCD | UART_MSR_DSR);
-        scr = 0;
-        dl = UART_DL_12;
+        synchronized (lock) {
+            rbr = 0;
+            thr = 0;
+            ier = 0;
+            iir = (byte) UART_IIR_NO_INTERRUPT;
+            fcr = 0;
+            lcr = 0;
+            mcr = (byte) UART_MCR_AO2;
+            lsr = (byte) (UART_LSR_THRE | UART_LSR_TEMT);
+            msr = (byte) (UART_MSR_CTS | UART_MSR_DCD | UART_MSR_DSR);
+            scr = 0;
+            dl = UART_DL_12;
 
-        triggerLevel = 1;
+            triggerLevel = 1;
 
-        receiveFifo.clear();
-        transmitFifo.clear();
+            receiveFifo.clear();
+            transmitFifo.clear();
 
-        interruptUpdatePending = false;
-        transmitInterruptPending = false;
-        timeoutInterruptPending = false;
-        interrupt.lowerInterrupt();
+            interruptUpdatePending = false;
+            transmitInterruptPending = false;
+            timeoutInterruptPending = false;
+            interrupt.lowerInterrupt();
+        }
     }
 
     @Override
