@@ -294,8 +294,8 @@ public final class R5BoardMultiHartTests {
             assertEquals(1L, board.getGuestSystemResetCount());
             assertEquals(0L, cpu.getInstructionsRetired(),
                     "the architectural minstret CSR must still reset to zero");
-            assertEquals(retiredBeforeReset, board.getTotalInstructionsRetired(),
-                    "the board-level lifetime total must preserve work retired before reset");
+            assertEquals(retiredBeforeReset + 1L, board.getTotalInstructionsRetired(),
+                    "the board-level lifetime total must include the reset instruction and preserve prior work");
         } finally {
             board.removeDevice(ram);
             ram.close();
