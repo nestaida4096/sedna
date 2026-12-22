@@ -65,6 +65,14 @@ public final class R5Board implements Board {
     private final List<R5CPU> additionalCpus = new ArrayList<>();
     private transient volatile List<R5CPU> cpuView;
     private transient int nextHartRemainder;
+    // Preserve VM-lifetime retired-instruction accounting across guest-triggered
+    // system resets. The architectural per-hart minstret CSR is still reset normally.
+    @Serialized
+    private long[] retiredInstructionsBeforeReset = new long[1];
+    @Serialized
+    private long guestSystemResetCount;
+    @Serialized
+    private long guestSystemPowerOffCount;
     @Serialized
     private final R5CoreLocalInterrupter clint;
     @Serialized
@@ -119,6 +127,7 @@ public final class R5Board implements Board {
             createdCpus.add(createdCpu);
         }
 
+        retiredInstructionsBeforeReset = new long[hartCount];
         cpu = createdCpus.get(0);
         additionalCpus.addAll(createdCpus.subList(1, createdCpus.size()));
         for (R5CPU currentCpu : createdCpus) {
@@ -195,6 +204,57 @@ public final class R5Board implements Board {
 
     public int getHartCount() {
         return 1 + additionalCpus.size();
+    }
+
+    /**
+     * Returns a VM-lifetime retired-instruction total. Unlike each hart's architectural
+     * minstret CSR, this counter does not move backwards when the guest requests a
+     * platform reset and Sedna hard-resets all harts.
+     */
+    public long getTotalInstructionsRetired() {
+        final List<R5CPU> harts = getCpus();
+        final long[] retiredBeforeReset = ensureRetiredInstructionTotals(harts.size());
+        long total = 0L;
+        for (int hartId = 0; hartId < harts.size(); hartId++) {
+            total = Math.addExact(total, Math.addExact(
+                    retiredBeforeReset[hartId], harts.get(hartId).getInstructionsRetired()));
+        }
+        return total;
+    }
+
+    /** Returns VM-lifetime retired-instruction totals in architectural hart-ID order. */
+    public long[] getTotalInstructionsRetiredPerHart() {
+        final List<R5CPU> harts = getCpus();
+        final long[] retiredBeforeReset = ensureRetiredInstructionTotals(harts.size());
+        final long[] totals = new long[harts.size()];
+        for (int hartId = 0; hartId < harts.size(); hartId++) {
+            totals[hartId] = Math.addExact(
+                    retiredBeforeReset[hartId], harts.get(hartId).getInstructionsRetired());
+        }
+        return totals;
+    }
+
+    /** Number of guest-issued SYSCON_RESET operations handled by this board. */
+    public long getGuestSystemResetCount() {
+        return guestSystemResetCount;
+    }
+
+    /** Number of guest-issued SYSCON_POWEROFF operations handled by this board. */
+    public long getGuestSystemPowerOffCount() {
+        return guestSystemPowerOffCount;
+    }
+
+    private long[] ensureRetiredInstructionTotals(final int hartCount) {
+        if (retiredInstructionsBeforeReset == null
+                || retiredInstructionsBeforeReset.length != hartCount) {
+            final long[] resized = new long[hartCount];
+            if (retiredInstructionsBeforeReset != null) {
+                System.arraycopy(retiredInstructionsBeforeReset, 0, resized, 0,
+                        Math.min(retiredInstructionsBeforeReset.length, resized.length));
+            }
+            retiredInstructionsBeforeReset = resized;
+        }
+        return retiredInstructionsBeforeReset;
     }
 
     @Override
@@ -335,9 +395,11 @@ public final class R5Board implements Board {
                 device.step(cycles);
             }
         } catch (final R5SystemResetException e) {
+            guestSystemResetCount = Math.addExact(guestSystemResetCount, 1L);
             reset();
             isRestarting = true;
         } catch (final R5SystemPowerOffException e) {
+            guestSystemPowerOffCount = Math.addExact(guestSystemPowerOffCount, 1L);
             reset();
             isRunning = false;
         }
@@ -384,9 +446,11 @@ public final class R5Board implements Board {
                 }
             }
         } catch (final R5SystemResetException e) {
+            guestSystemResetCount = Math.addExact(guestSystemResetCount, 1L);
             reset();
             isRestarting = true;
         } catch (final R5SystemPowerOffException e) {
+            guestSystemPowerOffCount = Math.addExact(guestSystemPowerOffCount, 1L);
             reset();
             isRunning = false;
         }
@@ -395,7 +459,12 @@ public final class R5Board implements Board {
     @Override
     public void reset() {
         nextHartRemainder = 0;
-        for (final R5CPU currentCpu : getCpus()) {
+        final List<R5CPU> harts = getCpus();
+        final long[] retiredBeforeReset = ensureRetiredInstructionTotals(harts.size());
+        for (int hartId = 0; hartId < harts.size(); hartId++) {
+            final R5CPU currentCpu = harts.get(hartId);
+            retiredBeforeReset[hartId] = Math.addExact(
+                    retiredBeforeReset[hartId], currentCpu.getInstructionsRetired());
             currentCpu.reset();
         }
 
