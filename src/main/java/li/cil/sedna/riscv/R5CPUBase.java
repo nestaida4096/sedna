@@ -413,6 +413,18 @@ public abstract class R5CPUBase implements R5CPU {
         return false;
     }
 
+    /**
+     * Whether the alternate-engine fallback interpreter timing hook should be active.
+     * The default keeps the standard Interpreter path free of timing overhead.
+     */
+    protected boolean shouldMeasureInterpreterFallback() {
+        return false;
+    }
+
+    /** Called after the interpreter has completed an instruction following a failed alternate-engine attempt. */
+    protected void onInterpreterFallbackCompleted(final long elapsedNanos) {
+    }
+
     /** Called after an interpreter-side store so alternate engines can invalidate shared state. */
     protected void onInterpreterMemoryWrite() {
     }
@@ -525,7 +537,18 @@ public abstract class R5CPUBase implements R5CPU {
                 if (pendingAfterNative != 0 && raiseInterrupt(pendingAfterNative)) {
                     continue;
                 }
-                interpret(shouldInterpretSingleStepAfterNativeFallback(), false);
+                final boolean singleStep = shouldInterpretSingleStepAfterNativeFallback();
+                if (shouldMeasureInterpreterFallback()) {
+                    final long interpreterStartedAtNanos = System.nanoTime();
+                    try {
+                        interpret(singleStep, false);
+                    } finally {
+                        onInterpreterFallbackCompleted(
+                                Math.max(0L, System.nanoTime() - interpreterStartedAtNanos));
+                    }
+                } else {
+                    interpret(singleStep, false);
+                }
             }
         }
 

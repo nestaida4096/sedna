@@ -51,6 +51,31 @@ public final class R5CPUExecutionHookTests {
         }
     }
 
+    private static final class InterpreterTimingCpu extends R5CPUWithNativeExecution {
+        private int interpreterFallbackSamples;
+        private long interpreterFallbackNanos;
+
+        private InterpreterTimingCpu(final li.cil.sedna.api.memory.MemoryMap memoryMap) {
+            super(memoryMap, null);
+        }
+
+        @Override
+        protected boolean tryStepNative() {
+            return false;
+        }
+
+        @Override
+        protected boolean shouldMeasureInterpreterFallback() {
+            return true;
+        }
+
+        @Override
+        protected void onInterpreterFallbackCompleted(final long elapsedNanos) {
+            interpreterFallbackSamples++;
+            interpreterFallbackNanos += elapsedNanos;
+        }
+    }
+
     private static final class SingleStepFallbackCpu extends R5CPUWithNativeExecution {
         private int nativeCalls;
 
@@ -192,6 +217,27 @@ public final class R5CPUExecutionHookTests {
                     memoryMap.load(dataPhysical, li.cil.sedna.api.Sizes.SIZE_64_LOG2));
             assertEquals(expectedValue,
                     memoryMap.load(dataPhysical + 8, li.cil.sedna.api.Sizes.SIZE_64_LOG2));
+        }
+    }
+
+    @Test
+    public void interpreterFallbackTimingHookMeasuresOnlyTheAlternateEngineFallbackPath() throws Exception {
+        try (li.cil.sedna.api.device.PhysicalMemory ram =
+                     li.cil.sedna.device.memory.Memory.create(RAM_SIZE)) {
+            final li.cil.sedna.memory.SimpleMemoryMap memoryMap = new li.cil.sedna.memory.SimpleMemoryMap();
+            memoryMap.addDevice(RAM_START, ram);
+            memoryMap.store(RAM_START, 0x00100093L, li.cil.sedna.api.Sizes.SIZE_32_LOG2); // addi x1,x0,1
+            final InterpreterTimingCpu cpu = new InterpreterTimingCpu(memoryMap);
+            cpu.reset(true, RAM_START);
+            cpu.setXLEN(R5.XLEN_64);
+
+            cpu.step(1);
+
+            assertEquals(1L, cpu.getDebugInterface().getGeneralRegisters()[1]);
+            assertEquals(1, cpu.interpreterFallbackSamples,
+                    "one failed alternate-engine attempt must produce one interpreter timing sample");
+            assertTrue(cpu.interpreterFallbackNanos >= 0L,
+                    "interpreter fallback elapsed time must be non-negative");
         }
     }
 
