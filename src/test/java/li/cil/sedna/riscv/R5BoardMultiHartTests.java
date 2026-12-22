@@ -254,6 +254,43 @@ public final class R5BoardMultiHartTests {
     }
 
     @Test
+    public void guestSystemResetPreservesLifetimeRetiredCounter() throws Exception {
+        final R5Board board = new R5Board(R5CPU::create);
+        final PhysicalMemory ram = Memory.create(1024 * 1024);
+        assertTrue(board.addDevice(RAM_BASE, ram));
+        try {
+            board.initialize(RAM_BASE);
+            resetHarts(board, RAM_BASE);
+            board.setRunning(true);
+
+            // addi x3, x0, 1; sw x2, 0(x1) (SYSCON_RESET).
+            board.getMemoryMap().store(RAM_BASE, 0x00100193, Sizes.SIZE_32_LOG2);
+            board.getMemoryMap().store(RAM_BASE + 4, 0x0020A023, Sizes.SIZE_32_LOG2);
+            final R5CPU cpu = board.getCpu();
+            cpu.getDebugInterface().getGeneralRegisters()[1] = 0x01000000L;
+            cpu.getDebugInterface().getGeneralRegisters()[2] = 0x1000L;
+            cpu.getDebugInterface().setProgramCounter(RAM_BASE);
+
+            board.stepHarts(1);
+            final long retiredBeforeReset = board.getTotalInstructionsRetired();
+            assertTrue(retiredBeforeReset > 0L);
+            assertEquals(0L, board.getGuestSystemResetCount());
+
+            board.stepHarts(1);
+
+            assertTrue(board.isRestarting(), "guest SYSCON_RESET must restart the board");
+            assertEquals(1L, board.getGuestSystemResetCount());
+            assertEquals(0L, cpu.getInstructionsRetired(),
+                    "the architectural minstret CSR must still reset to zero");
+            assertEquals(retiredBeforeReset, board.getTotalInstructionsRetired(),
+                    "the board-level lifetime total must preserve work retired before reset");
+        } finally {
+            board.removeDevice(ram);
+            ram.close();
+        }
+    }
+
+    @Test
     public void resetRestoresEveryHart() {
         final R5Board board = new R5Board(R5CPU::create, 4);
         for (final R5CPU cpu : board.getCpus()) {
