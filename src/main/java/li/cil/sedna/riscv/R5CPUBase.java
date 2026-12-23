@@ -391,17 +391,34 @@ public abstract class R5CPUBase implements R5CPU {
      * addresses for fetch and data access. U-mode and translated S-mode remain on the interpreter
      * until native virtual-memory translation and permission checks exist.
      */
-    protected final boolean isNativePhysicalExecutionAllowed() {
-        if (xlen != R5.XLEN_64 || (mstatus & R5.STATUS_MPRV_MASK) != 0) {
-            return false;
+    /**
+     * Returns the precise reason why the current architectural state cannot be
+     * represented by the native physical-RAM execution subset, or {@code null}
+     * when native execution is safe. Kept protected so specialized CPU adapters
+     * can report fallback causes without exposing privileged state publicly.
+     */
+    protected final String nativePhysicalExecutionGateReason() {
+        if (xlen != R5.XLEN_64) {
+            return "XLEN_NOT_64";
         }
+        if ((mstatus & R5.STATUS_MPRV_MASK) != 0) {
+            return "MPRV_ENABLED";
+        }
+        if (priv == R5.PRIVILEGE_M) {
+            return null;
+        }
+        if (priv == R5.PRIVILEGE_S) {
+            return (satp & R5.SATP_MODE_MASK64) == R5.SATP_MODE_NONE
+                    ? null : "S_MODE_TRANSLATED";
+        }
+        if (priv == R5.PRIVILEGE_U) {
+            return "U_MODE";
+        }
+        return "UNSUPPORTED_PRIVILEGE_" + priv;
+    }
 
-        // M-mode ignores SATP when MPRV is clear. S-mode is also physically
-        // addressed while SATP.MODE= Bare, so the Native RAM subset is safe there.
-        // Sv39/Sv48/Sv57 and U-mode still require Sedna's translation/permission path.
-        return priv == R5.PRIVILEGE_M
-                || (priv == R5.PRIVILEGE_S
-                    && (satp & R5.SATP_MODE_MASK64) == R5.SATP_MODE_NONE);
+    protected final boolean isNativePhysicalExecutionAllowed() {
+        return nativePhysicalExecutionGateReason() == null;
     }
 
     /** Native execution bypasses Sedna's breakpoint checks, so it must yield while any are set. */
